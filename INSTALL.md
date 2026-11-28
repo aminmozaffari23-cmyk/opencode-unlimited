@@ -1,4 +1,4 @@
-# INSTALL.md — opencode-unlimited 2.6.5
+# INSTALL.md — opencode-unlimited 2.7.0
 
 A step-by-step install guide that assumes nothing. Every command in the
 Linux and Codespaces sections was **run for real** during the test session
@@ -6,25 +6,27 @@ recorded in `TEST_RESULTS.md` (Debian 13 + GitHub Codespaces, opencode 1.19.5).
 The macOS and Windows sections are the same tool driven through a Linux
 environment; they are marked *not tested* where that is the honest answer.
 
-Since v2.5.0 the tool is **dual-engine**: WARP is the primary engine, and
-Psiphon (`psiphon-tunnel-core`) is the automatic fallback when WARP is walled.
-The installer wires up both, so a fresh clone gets the full experience.
+Since v2.7.0 the tool is **triple-engine**: WARP is the primary engine,
+Psiphon (`psiphon-tunnel-core`) is the automatic fallback when WARP is walled,
+and Riseup is the third rung when Psiphon's regions are exhausted or cannot
+carry traffic. The installer wires up WARP and Psiphon; Riseup is optional and
+needs the distro's `openvpn` package (`--with-openvpn`).
 
 ---
 
 ## 0. What you received
 
 ```
-opencode-unlimited-2.6.5.zip
+opencode-unlimited-2.7.0.zip
 ├── ouc.py               the whole tool (one Python file, stdlib only)
 ├── install.sh           installer (root) — installs WARP + Psiphon engines
 ├── uninstall.sh         remover (also: install.sh --uninstall, ouc uninstall)
 ├── opencode-warp        tiny wrapper: runs opencode through the pinned tunnel
 ├── README.md            what it does + why each design decision was made
 ├── INSTALL.md           ← you are here
-├── UNINSTALL.md         how to remove it cleanly (both engines)
+├── UNINSTALL.md         how to remove it cleanly (WARP + Psiphon + optional Riseup)
 ├── SECURITY.md          what it touches, what it never touches
-├── CHANGELOG.md         2.0.0 → 2.6.5 history
+├── CHANGELOG.md         2.0.0 → 2.7.0 history
 ├── TEST_RESULTS.md      every test, every log, including the real wall
 └── tests/               the test suite (safe offline mode included)
 ```
@@ -52,7 +54,8 @@ machine name. Unzip it anywhere; it installs nothing until you run `install.sh`.
 | **SOCKS5 / HTTP proxy** | Two ways to say "send my traffic through this local port". |
 | **Kill-switch** | Firewall rules that stop traffic leaking out of your real connection while WARP is up. |
 | **Psiphon** | A second, independent VPN engine (`psiphon-tunnel-core`). When WARP is walled, the tool escalates to Psiphon automatically and keeps the same session alive. |
-| **Fallback / escalation** | Moving from WARP to Psiphon (and back) without dropping your session. |
+| **Riseup** | The optional third engine: an anonymous OpenVPN tunnel plus a root-owned userspace SOCKS5 relay. Used when Psiphon's regions are exhausted or cannot carry traffic. |
+| **Fallback / escalation** | Moving from WARP to Psiphon to Riseup (and back) without dropping your session. |
 | **Bridge** | A small local HTTP↔SOCKS5 proxy the tool runs so opencode can reach whichever engine is active. |
 | **`ouc`** | The command this tool installs (`/usr/local/bin/ouc`). |
 
@@ -143,8 +146,8 @@ curl -s https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|colo|warp)='
 ## 5. Install the tool
 
 ```bash
-unzip opencode-unlimited-2.6.5.zip
-cd opencode-unlimited-2.6.5      # (the folder the archive creates)
+unzip opencode-unlimited-2.7.0.zip
+cd opencode-unlimited-2.7.0      # (the folder the archive creates)
 sudo bash install.sh
 ```
 
@@ -152,25 +155,33 @@ Options (all optional; the installer is idempotent — running it twice is safe)
 
 | Option | Effect |
 |---|---|
-| *(none)* | systemd service if systemd is usable, otherwise portable mode; installs **both** engines |
+| *(none)* | systemd service if systemd is usable, otherwise portable mode; installs **WARP + Psiphon** |
 | `--portable` | force the portable supervisor (no systemd at all) |
 | `--proxy` | **proxy mode**: no TUN, no firewall, no routes (Codespaces/Docker/CI) |
 | `--with-warp` | install `cloudflare-warp` via apt/dnf if `warp-cli` is missing |
-| `--with-psiphon` | install `psiphon-tunnel-core` (the fallback engine). **This is the default** — the binary is fetched if missing |
+| `--with-psiphon` | install `psiphon-tunnel-core` (the second rung). **This is the default** — the binary is fetched if missing |
 | `--without-psiphon` | skip Psiphon (WARP-only install) |
+| `--with-openvpn` | install the distro's `openvpn` package so the optional Riseup third rung is available |
+| `--without-openvpn` | do not install OpenVPN (the default) |
 | `--with-opencode` | install the opencode CLI if it is missing |
 | `--wrap` | also point `~/.local/bin/opencode` at the pinned launcher (keeps a backup) |
 | `--uninstall` | remove opencode-unlimited (delegates to `uninstall.sh`) |
 | `-y`, `--yes` | non-interactive |
 
-**Psiphon is installed by default** because it is the fallback engine: when
-WARP is walled (or, in proxy mode, when the WARP proxy dies), the tool
-escalates to Psiphon automatically. The installer downloads
-`psiphon-tunnel-core` from Psiphon-Labs, verifies it is a real x86_64 ELF
-binary, and places it at `/usr/local/bin/psiphon-tunnel-core` (mode `0755`).
-It also creates `/var/lib/opencode-unlimited/psiphon/` and its `data/`
-subdirectory with the right ownership, so a non-root `ouc hop --backend
-psiphon` never hits a permission error.
+**Psiphon is installed by default** because it is the second rung: when WARP
+is walled (or, in proxy mode, when the WARP proxy dies), the tool escalates to
+Psiphon automatically. The installer downloads `psiphon-tunnel-core` from
+Psiphon-Labs, verifies it is a real x86_64 ELF binary, and places it at
+`/usr/local/bin/psiphon-tunnel-core` (mode `0755`). It also creates
+`/var/lib/opencode-unlimited/psiphon/` and its `data/` subdirectory with the
+right ownership, so a non-root `ouc hop --backend psiphon` never hits a
+permission error.
+
+**Riseup is optional and never installed by default.** Pass `--with-openvpn`
+to install the distro package. Riseup also needs root and a usable
+`/dev/net/tun`; without all three, the ladder stops at Psiphon. The installer
+creates `/var/lib/opencode-unlimited/riseup/` and reports OpenVPN availability
+in `ouc doctor`.
 
 > Psiphon-Labs publishes an **x86_64** Linux build only. On `aarch64` (ARM)
 > there is no upstream binary, so the installer reports the fallback as
@@ -202,7 +213,7 @@ Healthy output looks like this (real run, Debian 13):
   mode: systemd
   ✓ systemd unit installed and started
   ✓ warp tunnel: connected
-  opencode-unlimited 2.6.5  (mode: systemd)
+  opencode-unlimited 2.7.0  (mode: systemd)
   ✓ supervisor: running (pid 32380)
   ✓ egress: 2a09:bac5:b045:3705::57b:25   block: 2a09:bac5:b045:3705
   ✓ kill-switch: installed
@@ -278,7 +289,7 @@ Inside the Ubuntu shell:
 ```bash
 # WARP's Linux client does not work with WSL's default networking for TUN;
 # use proxy mode, which needs none of it.
-unzip opencode-unlimited-2.6.5.zip && cd opencode-unlimited-2.6.5
+unzip opencode-unlimited-2.7.0.zip && cd opencode-unlimited-2.7.0
 sudo bash install.sh --proxy --portable
 ```
 
@@ -302,7 +313,7 @@ There is no Linux `warp-cli` on macOS, so use a Linux container:
 docker run -it --rm --network host -v "$PWD":/w ubuntu:24.04 bash
 # inside the container:
 apt-get update && apt-get install -y python3 curl unzip
-cd /w && unzip opencode-unlimited-2.6.5.zip && cd opencode-unlimited-2.6.5
+cd /w && unzip opencode-unlimited-2.7.0.zip && cd opencode-unlimited-2.7.0
 bash install.sh --proxy --portable
 ```
 
@@ -486,7 +497,7 @@ ouc status          # what am I connected to right now? (shows the active engine
 ouc hop             # rotate to a fresh block now (asks the root supervisor)
 ouc hop --backend psiphon   # force the Psiphon fallback engine now
 ouc verify          # one real request: exit 0 = quota works, 1 = still limited
-ouc doctor          # full health check for BOTH engines (WARP + Psiphon)
+ouc doctor          # full health check for ALL THREE engines (WARP + Psiphon + Riseup)
 ouc lane run "hi"   # run opencode with the tunnel guaranteed (proxy mode)
 ```
 
@@ -497,8 +508,10 @@ with a real request. Measured end-to-end: **wall → working block in 7 s**.
 **Automatic fallback:** if WARP keeps failing (5 consecutive failures by
 default), the supervisor escalates to Psiphon on its own — it brings WARP's
 TUN down, switches the leak guard to its proxy dialect, starts Psiphon, and
-keeps your session alive. When WARP recovers, it hands back. You do not need
-to do anything; `ouc status` shows which engine is active.
+keeps your session alive. If Psiphon's regions are exhausted or cannot carry
+traffic, the next rung is Riseup when OpenVPN is available. When WARP
+recovers, it hands back. You do not need to do anything; `ouc status` shows
+which engine is active.
 
 Useful extras: `ouc repair` (tunnel lost, registration gone),
 `ouc rescue` (panic button: stops the tool, removes every firewall rule it

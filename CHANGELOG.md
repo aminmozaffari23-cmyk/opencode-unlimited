@@ -1,6 +1,6 @@
 # CHANGELOG — opencode-unlimited
 
-## Unreleased — Riseup third backend and rotation/bridge hardening
+## 2.7.0 — Riseup third backend and rotation/bridge hardening
 
 ### Added
 
@@ -44,7 +44,7 @@
   `4.155.45.98` to `51.159.198.48` in 4.15s via `vpn02-par.riseup.net`,
   measured through both the bridge and the relay.
 
-## Unreleased — bridge telemetry and offline fault coverage
+### Bridge telemetry and offline fault coverage
 
 * Bound bridge JSONL telemetry by size with configurable backups; create logs
   and rotated files privately and optionally hash target hostnames. Telemetry

@@ -42,7 +42,7 @@ def assert_config_scope(cfg, root):
              # v2.5.0 Psiphon fallback paths
              'psiphon_dir', 'psiphon_config', 'psiphon_pid_file',
              'psiphon_data', 'psiphon_log',
-             # v2.6.5 Riseup third backend paths
+             # v2.7.0 Riseup third backend paths
              'riseup_dir', 'riseup_config', 'riseup_ca', 'riseup_cert',
              'riseup_eip_cache', 'riseup_pid_file', 'riseup_log',
              'riseup_relay_pid_file', 'riseup_relay_log')

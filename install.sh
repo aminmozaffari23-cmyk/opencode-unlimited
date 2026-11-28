@@ -9,7 +9,7 @@
 set -u
 
 BRAND="opencode-unlimited"
-VERSION="2.6.5"
+VERSION="2.7.0"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" && pwd)"
 
 PREFIX="${OUC_PREFIX:-/usr/local}"

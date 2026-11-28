@@ -1,4 +1,4 @@
-# UNINSTALL.md — opencode-unlimited 2.6.5
+# UNINSTALL.md — opencode-unlimited 2.7.0
 
 Removal is designed to be complete **and** to leave your network working.
 The automated test `t21_uninstall_complete` checks every path below, and
@@ -12,7 +12,7 @@ afterwards (`egress=2a09:bac1:76e0:dba8::2e9:1f`, zero firewall rules left).
 ## 1. Normal removal
 
 ```bash
-cd opencode-unlimited-2.6.5
+cd opencode-unlimited-2.7.0
 sudo bash uninstall.sh          # or: sudo bash install.sh --uninstall
 ```
 
@@ -24,6 +24,7 @@ Expected output:
   stopping proxy bridge...
   stopping psiphon fallback tunnel...
     removed /usr/local/bin/psiphon-tunnel-core
+  stopping riseup fallback tunnel...
   removing systemd units...
     removed /etc/systemd/system/opencode-unlimited.service
   removing firewall...

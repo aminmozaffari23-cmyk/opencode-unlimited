@@ -1,7 +1,8 @@
-# SECURITY.md — opencode-unlimited 2.6.5
+# SECURITY.md — opencode-unlimited 2.7.0
 
-> Dual-engine build: WARP (primary) + Psiphon (automatic fallback). Both
-> tunnel mode and proxy mode are qualified — see `TEST_RESULTS.md` and the
+> Triple-engine build: WARP (primary) + Psiphon (automatic fallback) + optional
+> Riseup (third rung). Riseup requires OpenVPN, root, and `/dev/net/tun`.
+> Both tunnel mode and proxy mode are qualified — see `TEST_RESULTS.md` and the
 > live evidence in `tests/lab3/evidence/43736082698/` (18/18 core + 6/6 chaos
 > checks on a fresh root runner). Read [BEGINNER_GUIDE.md](BEGINNER_GUIDE.md)
 > for the plain-English walkthrough. The agent guardrails are not a security
@@ -207,8 +208,9 @@ of its own log, and only to look for the two quota strings.
 | Threat | Covered? |
 |---|---|
 | WARP drops, traffic leaks out of the real interface | Yes, by the leak guard (except during repairs — see §1) |
-| WARP is walled and the machine loses internet | Yes — the supervisor escalates to Psiphon automatically (dual-engine) |
-| Psiphon dies and traffic falls back to the real IP | No — in proxy dialect only the bridge and Psiphon's relays are allowed out; direct egress is dropped |
+| WARP is walled and the machine loses internet | Yes — the supervisor escalates to Psiphon, then to Riseup when OpenVPN is available |
+| Psiphon's regions are exhausted or it cannot carry traffic | Yes — the ladder tries Riseup; without OpenVPN it reports the failure honestly |
+| Psiphon or Riseup dies and traffic falls back to the real IP | No — the guard scopes egress to the active backend; direct egress is dropped |
 | Rotation fails and the machine loses internet | Yes — that is the bug this rewrite exists to fix |
 | A stale firewall rule survives a crash | Yes — `ExecStopPost`, `SIGTERM` handler, uninstall sweep |
 | A local user escalates to root through this tool | Yes — no sudoers, no user-writable root script |

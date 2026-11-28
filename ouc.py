@@ -67,7 +67,7 @@ import time
 import urllib.request
 import uuid
 
-VERSION = "2.6.5"
+VERSION = "2.7.0"
 BRAND = "opencode-unlimited"
 DEFAULT_STATE_DIR = "/var/lib/opencode-unlimited"
 UNIT_NAME = "opencode-unlimited.service"

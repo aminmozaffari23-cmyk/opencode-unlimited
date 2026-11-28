@@ -1,17 +1,18 @@
 # OpenCode + ouc: the current beginner guide
 
-**Controller:** v2.6.5 · **Engines:** WARP (primary) + Psiphon (automatic fallback) · **Modes:** tunnel mode and proxy mode.
+**Controller:** v2.7.0 · **Engines:** WARP (primary) + Psiphon (automatic fallback) + Riseup (third rung) · **Modes:** tunnel mode and proxy mode.
 
 This guide was updated **after the executed follow-up tests, complete MiniMax task, installed Codespace update, and installed smoke tests**. For the detailed chronology, qualifications, and unsuccessful attempts, read the [English execution report](docs/reports/transport-resilience-follow-up.md). The [previous guide](docs/history/opencode-v2-first-qualification-guide.md) is preserved unchanged as historical evidence.
 
-> **The one new idea in v2.6.5, in plain English.** The tool has *two* engines
-> now. **WARP** is the first choice — it gives you a fresh address by rotating
-> to a new IPv6 block. But sometimes WARP itself is blocked (the provider
-> refuses every WARP address). When that happens, the tool automatically
-> switches to **Psiphon**, a completely separate engine, and keeps your
-> session going. You do not have to do anything: it notices WARP is failing,
-> hands over to Psiphon, and hands back when WARP recovers. `ouc status`
-> shows which engine is active right now.
+> **The one new idea in v2.7.0, in plain English.** The tool has *three*
+> engines now. **WARP** is the first choice — it gives you a fresh address by
+> rotating to a new IPv6 block. But sometimes WARP itself is blocked (the
+> provider refuses every WARP address). When that happens, the tool
+> automatically switches to **Psiphon**, a completely separate engine, and
+> keeps your session going. If Psiphon's regions are exhausted or cannot carry
+> traffic, it moves to **Riseup**, a third engine reached through OpenVPN. You
+> do not have to do anything: it notices the failure, hands over, and hands
+> back when WARP recovers. `ouc status` shows which engine is active right now.
 
 ## 1. The simple daily command
 
@@ -38,8 +39,9 @@ Other shells and non-interactive scripts do not necessarily load this Bash funct
 - **OpenCode** talks to a model and uses development tools.
 - **ouc** supervises managed calls, records task progress, and coordinates network recovery.
 - **WARP** is the primary engine. It supplies the connection and can rotate to a fresh IPv6 block when your quota runs out.
-- **Psiphon** is the fallback engine. If WARP is blocked, ouc switches to Psiphon automatically and keeps the same session alive. You can also force it with `ouc hop --backend psiphon`.
-- The **HTTP bridge** adapts OpenCode's HTTP-proxy support to whichever engine's SOCKS proxy is active (WARP on 40000, Psiphon on 9060), so OpenCode always talks to one local address.
+- **Psiphon** is the second rung. If WARP is blocked, ouc switches to Psiphon automatically and keeps the same session alive. You can also force it with `ouc hop --backend psiphon`.
+- **Riseup** is the third rung. If Psiphon's regions are exhausted or cannot carry traffic, ouc starts an OpenVPN tunnel and a root-owned SOCKS5 relay. You can force it with `ouc hop --backend riseup`; it requires `openvpn`, root, and `/dev/net/tun`.
+- The **HTTP bridge** adapts OpenCode's HTTP-proxy support to whichever engine's SOCKS proxy is active (WARP on 40000, Psiphon on 9060, Riseup on 9070), so OpenCode always talks to one local address.
 - A **supervisor** is a background process keeping runtime components healthy.
 - A **session** is a particular model conversation. A model name, project directory, and session ID are different pieces of context.
 - A **journal** is a durable notebook of steps, outcomes, and budgets. A **lock** prevents competing controllers from recovering the same connection simultaneously.
@@ -52,20 +54,23 @@ The tested connection is:
 ```text
 OpenCode process tree
   → HTTP proxy 127.0.0.1:8080
-  → WARP SOCKS proxy 127.0.0.1:40000
+  → ouc bridge
+      → WARP SOCKS proxy 127.0.0.1:40000
+      → Psiphon SOCKS proxy 127.0.0.1:9060
+      → Riseup relay 127.0.0.1:9070
   → provider
 ```
 
-Ports **40000 and 8080** were retained. This update did not enable TUN or change firewall rules, routes, or hosts. It reused the existing `/usr/bin/warp-svc` and registration.
+Ports **8080 and 40000** are the stable bridge and WARP ports; Psiphon uses **9060** and Riseup uses **9070**. Riseup is the only rung that needs a TUN device and root; the WARP/Psiphon proxy path does not.
 
 Proxy settings are applied to the OpenCode subprocess tree only, not globally to your shell. This is **not a machine-wide VPN or firewall guarantee**. Arbitrary browser/tool subprocesses may ignore environment proxies. Failed direct reachability probes must be counted honestly rather than confused with successful provider connections.
 
 ## 3. Check the installed build
 
 ```bash
-ouc --version     # → 2.6.5
+ouc --version     # → 2.7.0
 ouc status        # which engine is active, is the supervisor alive
-ouc doctor        # checks BOTH engines: WARP and Psiphon
+ouc doctor        # checks ALL THREE engines: WARP, Psiphon and Riseup
 sha256sum /usr/local/lib/opencode-unlimited/ouc.py
 ```
 
@@ -73,10 +78,13 @@ sha256sum /usr/local/lib/opencode-unlimited/ouc.py
 
 ```text
   ✓ psiphon fallback: ready (/usr/local/bin/psiphon-tunnel-core)
+  ✓ riseup fallback: ready (/usr/sbin/openvpn)
 ```
 
 If Psiphon is missing it tells you the exact fix
-(`sudo bash install.sh --with-psiphon`). `status` and `doctor` check
+(`sudo bash install.sh --with-psiphon`). Riseup is optional: install OpenVPN
+with `sudo bash install.sh --with-openvpn`; without it, the ladder stops at
+Psiphon. `status` and `doctor` check
 runtime/connection conditions; they do not establish that every free model is
 currently available. A model listing, changed IP, successful curl, or
 successful different model is not proof that your chosen model can complete
@@ -149,7 +157,7 @@ Invocation-only tuning is available through `OUC_TRANSPORT_RETRIES`, `OUC_TRANSP
 
 Rotating WARP blocks only helps if WARP is reachable. If the provider blocks
 *every* WARP address, no amount of rotating will help. That is when the
-second engine takes over:
+fallback ladder takes over:
 
 1. The supervisor counts consecutive WARP failures. At **5** (the default),
    it decides WARP is walled, not just unlucky.
@@ -157,13 +165,17 @@ second engine takes over:
    firewall guard to its proxy dialect, starts Psiphon, and points the bridge
    at Psiphon's SOCKS port. Your session is not dropped.
 3. It verifies Psiphon with a real request before trusting it.
-4. When WARP recovers, it hands back automatically and re-arms the tunnel
+4. If Psiphon cannot produce a working exit, or every configured region has
+   been cycled, it **escalates to Riseup** when OpenVPN is available. Riseup
+   runs a host-mode OpenVPN tunnel plus a root-owned SOCKS5 relay.
+5. When WARP recovers, it hands back automatically and re-arms the tunnel
    guard and the IPv6 pin.
 
 You can watch this happen in `ouc status` (it shows the active engine) and in
 the log (`tail -f /var/lib/opencode-unlimited/ouc.log`). To force Psiphon
-right now, run `ouc hop --backend psiphon`. To check both engines are ready,
-run `ouc doctor`.
+right now, run `ouc hop --backend psiphon`; to force Riseup, run
+`ouc hop --backend riseup`. To check all three engines are ready, run
+`ouc doctor`.
 
 ## 7. Different failures mean different actions
 

@@ -1,6 +1,6 @@
 # TEST_RESULTS.md — current qualification and historical releases
 
-## Unreleased — Riseup third backend and rotation/bridge hardening
+## v2.7.0 — Riseup third backend and rotation/bridge hardening
 
 Code commit `519031e`; measurements from a disposable GitHub Codespace on
 2026-11-28. The Codespace was deleted after the run. No credentials were
