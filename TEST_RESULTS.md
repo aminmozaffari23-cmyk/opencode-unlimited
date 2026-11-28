@@ -1,5 +1,76 @@
 # TEST_RESULTS.md — current qualification and historical releases
 
+## Unreleased — Riseup third backend and rotation/bridge hardening
+
+Code commit `519031e`; measurements from a disposable GitHub Codespace on
+2026-11-28. The Codespace was deleted after the run. No credentials were
+written to the repository or logs.
+
+### Offline suite
+
+```
+OUC_TEST_DISPOSABLE_HOST=1 sudo -E bash tests/run_tests.sh --offline
+→ 95 passed / 0 failed / 6 skipped
+```
+
+The 6 skips are destructive real-WARP tests excluded from the offline run.
+`tests/t107_riseup_backend.py` contributes 16 passing tests: provider-document
+parsing, OpenVPN config/certificate validation, the real SOCKS5 relay with
+numeric and ATYP=3 targets, gateway cycling, `status`/`doctor`/`stop`,
+failed-rotation recovery, Psiphon-to-Riseup handover, contended hops, and
+proxy-environment scrubbing. These are offline fixtures, not live provider
+proof.
+
+### Chaos
+
+```
+bash tests/chaos.sh
+→ all 8 scenarios recovered
+```
+
+| scenario | result | recovery |
+| --- | --- | --- |
+| three quota walls in a row | PASS | 10s |
+| supervisor killed with -9 | PASS | 0s |
+| state.json + journal corrupted | PASS | 1s |
+| step abandoned mid-flight | PASS | 0s |
+| rate limit (no rotation) | PASS | 60s |
+| network outage (no rotation) | PASS | 3s |
+| model call goes silent | PASS | 6s |
+| auth error stops honestly | PASS | 1s |
+
+### opencode-free-pi 429 integration
+
+```
+node --test test/bridge.test.mjs
+→ 9 passed / 0 failed
+```
+
+The passing set includes “a free-tier 429 rotates egress and retries in a fresh
+session” and “a free-tier failure delivered as a session event rotates and
+retries”. The test uses the existing fake `ouc` integration, so it proves the
+bridge's rotation/retry contract without consuming real free-tier quota.
+
+### Live Riseup hop
+
+In the disposable Codespace, with OpenVPN installed there and `OUC_VERIFY=0`:
+
+```
+host direct: 4.155.45.98
+ouc hop --backend riseup --wait 180
+→ new block: 51.159.198.48/32
+→ backend: riseup, gateway vpn02-par.riseup.net (Paris)
+→ ✓ rotated in 4.15s
+bridge egress: 51.159.198.48
+relay egress: 51.159.198.48
+```
+
+The hop proves a real OpenVPN tunnel and userspace SOCKS5 relay, not a model
+request: verification was disabled to avoid spending quota. The backend detects
+OpenVPN but does not install it; the disposable Codespace installed it for this
+check. Gateway cycling and failure recovery are covered offline, not by this
+single live gateway.
+
 ## v2.6.5 — dual-engine (WARP + Psiphon), qualified live
 
 The current release. Every number below was measured, not typed in by hand.
