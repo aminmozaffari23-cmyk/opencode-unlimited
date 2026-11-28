@@ -40,7 +40,7 @@ Other shells and non-interactive scripts do not necessarily load this Bash funct
 - **ouc** supervises managed calls, records task progress, and coordinates network recovery.
 - **WARP** is the primary engine. It supplies the connection and can rotate to a fresh IPv6 block when your quota runs out.
 - **Psiphon** is the second rung. If WARP is blocked, ouc switches to Psiphon automatically and keeps the same session alive. You can also force it with `ouc hop --backend psiphon`.
-- **Riseup** is the third rung. If Psiphon's regions are exhausted or cannot carry traffic, ouc starts an OpenVPN tunnel and a root-owned SOCKS5 relay. You can force it with `ouc hop --backend riseup`; by default it requires `openvpn`, root, and `/dev/net/tun`. If you cannot use root or TUN, an optional proxy mode (`OUC_RISEUP_MODE=proxy` plus `OUC_RISEUP_PROXY_BIN`) delegates the tunnel to a userspace helper you supply and audit. No helper is bundled, because the tested prototype accepts an invalid gateway certificate.
+- **Riseup** is the third rung. If Psiphon's regions are exhausted or cannot carry traffic, ouc starts an OpenVPN tunnel and a root-owned SOCKS5 relay. You can force it with `ouc hop --backend riseup`; by default it requires `openvpn`, root, and `/dev/net/tun`. If you cannot use root or TUN, an optional proxy mode (`OUC_RISEUP_MODE=proxy` plus `OUC_RISEUP_PROXY_BIN`) delegates the tunnel to a userspace helper you supply and audit; `ouc start --portable` then runs the supervisor, bridge, and helper as your user. No helper is bundled, because the tested prototype accepts an invalid gateway certificate.
 - The **HTTP bridge** adapts OpenCode's HTTP-proxy support to whichever engine's SOCKS proxy is active (WARP on 40000, Psiphon on 9060, Riseup on 9070), so OpenCode always talks to one local address.
 - A **supervisor** is a background process keeping runtime components healthy.
 - A **session** is a particular model conversation. A model name, project directory, and session ID are different pieces of context.
@@ -61,7 +61,7 @@ OpenCode process tree
   → provider
 ```
 
-Ports **8080 and 40000** are the stable bridge and WARP ports; Psiphon uses **9060** and Riseup uses **9070**. Riseup is the only rung that needs a TUN device and root; the WARP/Psiphon proxy path does not.
+Ports **8080 and 40000** are the stable bridge and WARP ports; Psiphon uses **9060** and Riseup uses **9070**. Riseup's default TUN mode is the only rung that needs a TUN device and root; its userspace proxy mode needs neither, and the WARP/Psiphon proxy path does not either.
 
 Proxy settings are applied to the OpenCode subprocess tree only, not globally to your shell. This is **not a machine-wide VPN or firewall guarantee**. Arbitrary browser/tool subprocesses may ignore environment proxies. Failed direct reachability probes must be counted honestly rather than confused with successful provider connections.
 
