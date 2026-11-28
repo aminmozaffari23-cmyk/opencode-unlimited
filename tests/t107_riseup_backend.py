@@ -203,6 +203,7 @@ def cfg_namespace(root: Path) -> SimpleNamespace:
         riseup_mode="tun",
         riseup_mode_error="",
         riseup_proxy_bin="",
+        riseup_tls_server_name="",
         riseup_dir=str(riseup_dir),
         riseup_config=str(riseup_dir / "openvpn.conf"),
         riseup_ca=str(riseup_dir / "ca.crt"),
@@ -348,9 +349,24 @@ class RiseupDocuments(unittest.TestCase):
         for absent in ("dev ouc-riseup", "route-nopull", "persist-tun",
                        "persist-key"):
             self.assertNotIn(absent, text)
+        # The gateway certificate is issued for the short node name; the
+        # helper must verify exactly that name, not fall back to unverified TLS.
+        self.assertIn("# ouc-tls-server-name vpn01", text)
         self.assertIn(f"ca {self.cfg.riseup_ca}", text)
         self.assertIn(f"cert {self.cfg.riseup_cert}", text)
         self.assertIn(f"key {self.cfg.riseup_cert}", text)
+
+    def test_userspace_tls_name_override_and_short_gateway_name(self):
+        gw = {"host": "vpn02-par.riseup.net", "ip": "203.0.113.12",
+              "port": "1194", "proto": "udp4"}
+        self.assertIn("# ouc-tls-server-name vpn02-par",
+                      self.rs.config_text(gw, userspace=True))
+        self.cfg.riseup_tls_server_name = "vpn02-par.example"
+        self.assertIn("# ouc-tls-server-name vpn02-par.example",
+                      self.rs.config_text(gw, userspace=True))
+        # TUN mode uses OpenVPN's own verification and must not gain the hint.
+        self.assertNotIn("ouc-tls-server-name",
+                         self.rs.config_text(gw, userspace=False))
 
 
 class RiseupProxyLifecycle(unittest.TestCase):
@@ -407,6 +423,69 @@ class RiseupProxyLifecycle(unittest.TestCase):
         self.assertEqual(starts[0]["proxy_env"], {})
         self.rs.stop()
         self.assertFalse(self.rs.connected())
+
+    def test_pid_and_orphan_cleanup_accept_the_singbox_exec(self):
+        """The helper execs sing-box; the pidfile must survive that exec."""
+        generated = self.cfg.riseup_config + ".singbox.json"
+        Path(generated).parent.mkdir(parents=True, exist_ok=True)
+        Path(generated).write_text("{}\n")
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "sing-box"
+        fake.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n")
+        fake.chmod(0o755)
+        proc = subprocess.Popen([str(fake), "run", "-c", generated])
+        try:
+            Path(self.cfg.riseup_pid_file).write_text(f"{proc.pid}\n")
+            self.assertEqual(self.rs.pid(), proc.pid)
+            self.assertIn(proc.pid, self.rs._orphan_pids())
+            # A sing-box using a different profile is not ours.
+            other = self.root / "other.conf.singbox.json"
+            other.write_text("{}\n")
+            proc2 = subprocess.Popen([str(fake), "run", "-c", str(other)])
+            try:
+                Path(self.cfg.riseup_pid_file).write_text(f"{proc2.pid}\n")
+                self.assertEqual(self.rs.pid(), 0)
+            finally:
+                proc2.terminate()
+                proc2.wait(timeout=5)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+    def test_ensure_relay_trusts_the_exec_pid_that_owns_the_port(self):
+        """A post-exec sing-box PID, not the launcher name, owns the socket."""
+        generated = self.cfg.riseup_config + ".singbox.json"
+        Path(generated).parent.mkdir(parents=True, exist_ok=True)
+        Path(generated).write_text("{}\n")
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "sing-box"
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import socket, sys, time\n"
+            "sock = socket.socket()\n"
+            "sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+            "sock.bind(('127.0.0.1', int(sys.argv[-1])))\n"
+            "sock.listen(4)\n"
+            "time.sleep(30)\n")
+        fake.chmod(0o755)
+        proc = subprocess.Popen([str(fake), "run", "-c", generated,
+                                 str(self.cfg.riseup_socks_port)])
+        try:
+            for _ in range(80):
+                if ouc.port_open("127.0.0.1", self.cfg.riseup_socks_port):
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("the fake sing-box did not listen")
+            Path(self.cfg.riseup_pid_file).write_text(f"{proc.pid}\n")
+            ok, detail = self.rs.ensure_relay()
+            self.assertTrue(ok, detail)
+            self.assertEqual(self.rs.pid(), proc.pid)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
 
 
 class RiseupRelay(unittest.TestCase):

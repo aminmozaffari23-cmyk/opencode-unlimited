@@ -1,0 +1,37 @@
+Strict TLS for the sing-box OpenVPN client.
+
+sing-openvpn normally sets InsecureSkipVerify and verifies the chain in a
+custom callback. That is necessary when the caller does not know the gateway
+certificate name, but it hides the fact that Go's own hostname verification is
+disabled. The built-in helper always knows the short gateway name (for
+example, vpn02-par for vpn02-par.riseup.net), so this patch makes Go verify the
+chain, the certificate name and the validity window before the library's
+additional OpenVPN checks run. A profile without tls.server_name is rejected
+instead of silently falling back to unverified TLS.
+
+--- a/tls_config.go
++++ b/tls_config.go
+@@ -118,6 +118,9 @@
+ 
+ func buildTLSClientConfiguration(options ClientOptions) (*tls.Config, error) {
+ 	tlsOptions := options.TLS
++	if tlsOptions.VerifyX509Name == "" {
++		return nil, E.New("strict TLS build requires tls.server_name")
++	}
+ 	if tlsOptions.CRLVerify != "" {
+ 		_, err := os.Stat(tlsOptions.CRLVerify)
+ 		if err != nil {
+@@ -186,11 +189,12 @@
+ 	return &tls.Config{
+ 		Certificates:       clientCertificates,
+ 		RootCAs:            standardRootCAs,
++		ServerName:         tlsOptions.VerifyX509Name,
+ 		MinVersion:         tlsVersionMin,
+ 		MaxVersion:         tlsVersionMax,
+ 		CipherSuites:       tlsCipherSuites,
+ 		CurvePreferences:   tlsCurvePreferences,
+-		InsecureSkipVerify: true,
++		InsecureSkipVerify: false,
+ 		VerifyPeerCertificate: func(rawCertificates [][]byte, _ [][]*x509.Certificate) error {
+ 			verifyErr := verifier.Verify(rawCertificates)
+ 			if verifyErr != nil && !E.IsMulti(verifyErr, ErrPeerCertificateVerification) {

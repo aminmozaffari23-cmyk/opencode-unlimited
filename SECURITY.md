@@ -1,17 +1,18 @@
-# SECURITY.md — opencode-unlimited 2.7.1
+# SECURITY.md — opencode-unlimited 2.7.2
 
 > Triple-engine build: WARP (primary) + Psiphon (automatic fallback) + optional
 > Riseup (third rung). Riseup **TUN mode** requires OpenVPN, root, and
-> `/dev/net/tun`. Riseup **proxy mode** delegates to an operator-supplied
-> userspace helper and needs no TUN; no helper is bundled. Tunnel mode is
-> qualified live; proxy mode is qualified offline with a fake helper,
-> including a portable no-sudo supervisor, and has no production userspace
-> engine to qualify. See `TEST_RESULTS.md` and the
-> live evidence in `tests/lab3/evidence/43736082698/` (18/18 core + 6/6 chaos
-> checks on a fresh root runner). Read [BEGINNER_GUIDE.md](BEGINNER_GUIDE.md)
-> for the plain-English walkthrough. The agent guardrails are not a security
-> sandbox; proxy environment variables do not guarantee that every arbitrary
-> tool uses the proxy.
+> `/dev/net/tun`. Riseup **proxy mode** runs the bundled userspace helper and
+> needs no TUN or root. The helper is sing-box pinned to a tested commit with a
+> strict-TLS patch; it never disables certificate verification. Tunnel mode is
+> qualified live; proxy mode is qualified offline by `t107`/`t108` and live on
+> one gateway with a leak check and a wrong-CA rejection. See
+> `TEST_RESULTS.md` and the live evidence in
+> `tests/lab3/evidence/43736082698/` (18/18 core + 6/6 chaos checks on a fresh
+> root runner). Read [BEGINNER_GUIDE.md](BEGINNER_GUIDE.md) for the
+> plain-English walkthrough. The agent guardrails are not a security sandbox;
+> proxy environment variables do not guarantee that every arbitrary tool uses
+> the proxy.
 
 This file states exactly what this tool does to your machine, what it can
 expose, and how it fails. It is written so you can decide whether the
@@ -156,12 +157,28 @@ the program itself lives in `/usr/local/lib/opencode-unlimited/ouc.py`
 (root-owned, `0755`, not writable by your user).
 
 Riseup proxy mode does **not** add a privileged helper. `ouc` starts the
-operator-supplied binary as the same account as the supervisor (or as your
-user under `ouc start --portable`), with the proxy environment scrubbed and a
-generated profile under the state directory. The helper is not installed, updated, or audited by
-this project, so its privilege and TLS behavior are yours to verify. No helper
-is bundled because the prototype that was tested against Riseup fails open on
-certificate verification.
+bundled launcher as the same account as the supervisor (or as your user under
+`ouc start --portable`), with the proxy environment scrubbed and a generated
+profile under the state directory. The launcher writes the generated sing-box
+JSON with mode `0600`, `exec`s the pinned sing-box binary, and owns the SOCKS5
+listener as an ordinary process. It installs no setuid bit, no sudoers entry,
+and no firewall rule.
+
+The bundled engine is built from pinned sources: sing-box commit
+`64417bc8e802367a2fb25edaddf6dee06bbed29c` and sing-openvpn
+`v0.1.1-0.20261125120933-28a40b4ceb1f`. The local patch removes
+`InsecureSkipVerify: true`, sets `ServerName` from the profile's
+`# ouc-tls-server-name`, and rejects a profile without a name. Go therefore
+verifies the chain, the certificate name, and the validity window; there is no
+fail-open path. The build script checks the patched source before compiling.
+The helper rejects `tls-crypt`, `tls-auth`, compression, and multiple `remote`
+directives rather than approximating them.
+
+`OUC_RISEUP_PROXY_BIN` can still replace the bundled launcher with an
+operator-supplied helper. That override is **not** audited by this project:
+its privilege and TLS behavior are yours to verify. The bundled helper is
+GPL-3.0-or-later code from sing-box/sing-openvpn; see
+`helpers/riseup-proxy/NOTICE` for the pins and the source offer.
 
 ## 4. The unprivileged hop channel
 
@@ -202,6 +219,8 @@ Explicitly, verified by tests:
   other things);
 - never deletes a `psiphon-tunnel-core` binary it did not install (an
   operator-supplied binary is left in place on uninstall);
+- removes the bundled Riseup helper with its library directory, but never
+  deletes an operator-supplied `OUC_RISEUP_PROXY_BIN` outside that tree;
 - never sends telemetry. The only outbound connections are `warp-cli` to
   Cloudflare, `psiphon-tunnel-core` to Psiphon's relays, and the egress probe
   (`https://api64.ipify.org` by default, changeable with `OUC_PROBE_URL` or

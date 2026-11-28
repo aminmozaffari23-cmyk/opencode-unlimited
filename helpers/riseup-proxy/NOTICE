@@ -1,0 +1,47 @@
+Third-party notices for the bundled Riseup userspace proxy
+===========================================================
+
+The helper source in this directory is part of opencode-unlimited.
+
+The binaries produced by build.sh link or embed the following projects:
+
+sing-box
+--------
+Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>
+Source: https://github.com/SagerNet/sing-box
+Pinned commit: 64417bc8e802367a2fb25edaddf6dee06bbed29c
+License: GNU General Public License, version 3 or later (GPL-3.0-or-later)
+
+Additional condition from the sing-box license:
+
+  In addition, no derivative work may use the name or imply association
+  with this application without prior consent.
+
+This helper does not rename sing-box or present itself as sing-box. It invokes
+the unmodified upstream binary (apart from the separate sing-openvpn module
+patch described below) and calls itself ouc-riseup-proxy.
+
+sing-openvpn
+------------
+Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>
+Source: https://github.com/sagernet/sing-openvpn
+Pinned version: v0.1.1-0.20261125120933-28a40b4ceb1f
+License: GNU General Public License, version 3 or later (GPL-3.0-or-later)
+
+The local patch in patches/sing-openvpn-strict-tls.patch changes the TLS
+configuration to use Go's standard certificate and hostname verification. It
+does not change the license of the resulting work.
+
+Source offer
+------------
+The complete corresponding source for a binary built by this directory is:
+
+  * this directory (launcher, build script, patch), plus
+  * the sing-box source at the pinned commit above, plus
+  * the sing-openvpn source at the pinned version above with the patch applied.
+
+build.sh fetches those exact revisions and applies the patch; running it is the
+supported way to reproduce the binary. If you redistribute a built binary,
+keep this notice and make the same source available to recipients.
+
+GPL-3.0-or-later text: https://www.gnu.org/licenses/gpl-3.0.txt

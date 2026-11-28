@@ -1,4 +1,4 @@
-# UNINSTALL.md — opencode-unlimited 2.7.1
+# UNINSTALL.md — opencode-unlimited 2.7.2
 
 Removal is designed to be complete **and** to leave your network working.
 The automated test `t21_uninstall_complete` checks every path below, and
@@ -12,7 +12,7 @@ afterwards (`egress=2a09:bac1:76e0:dba8::2e9:1f`, zero firewall rules left).
 ## 1. Normal removal
 
 ```bash
-cd opencode-unlimited-2.7.1
+cd opencode-unlimited-2.7.2
 sudo bash uninstall.sh          # or: sudo bash install.sh --uninstall
 ```
 
@@ -55,7 +55,9 @@ What that does, in order:
 2. Stops the proxy bridge and the Psiphon fallback tunnel (both outlive the
    supervisor in their own sessions), and removes the `psiphon-tunnel-core`
    binary **if the installer placed it** — a binary you installed yourself is
-   left in place.
+   left in place. It also stops the bundled Riseup userspace proxy and removes
+   its binaries with the library directory; an operator-supplied
+   `OUC_RISEUP_PROXY_BIN` outside that tree is left alone.
 3. Removes every firewall rule the tool created — `OUC_LEAKGUARD` in both
    `iptables` and `ip6tables` — *before* anything else, so a half-finished
    uninstall can never firewall you in.

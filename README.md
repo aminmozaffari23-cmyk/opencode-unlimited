@@ -8,9 +8,9 @@ Rotate a Cloudflare WARP `/64`. When that pool is exhausted, hand the same
 session to Psiphon. When Psiphon's regions are spent, hand it to Riseup —
 automatically, verified, and without the conversation starting over.
 
-[![Version](https://img.shields.io/badge/version-2.7.1-1f6feb?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.7.2-1f6feb?style=flat-square)](CHANGELOG.md)
 [![Offline suite](https://img.shields.io/badge/offline%20suite-95%20passed%20%7C%200%20failed-2ea043?style=flat-square)](tests/run_tests.sh)
-[![Riseup suite](https://img.shields.io/badge/Riseup%20suite-23%2F23-2ea043?style=flat-square)](tests/t107_riseup_backend.py)
+[![Riseup suite](https://img.shields.io/badge/Riseup%20suite-26%2F26-2ea043?style=flat-square)](tests/t107_riseup_backend.py)
 [![Chaos](https://img.shields.io/badge/chaos-8%2F8%20recovered-2ea043?style=flat-square)](tests/chaos.sh)
 [![Backends](https://img.shields.io/badge/backends-WARP%20%2B%20Psiphon%20%2B%20Riseup-8957e5?style=flat-square)](#how-the-three-engine-ladder-works)
 [![Dependencies](https://img.shields.io/badge/dependencies-Python%203.8%2B%20stdlib%20only%20%C2%B7%20zero%20pip-0b7285?style=flat-square)](#requirements)
@@ -98,16 +98,18 @@ for Riseup. There are no pip installs, no daemon framework, and no telemetry.
 | | |
 |---|---|
 | **Runtime** | Python **3.8+**, standard library only |
-| **Optional engines** | `warp-cli` (Cloudflare WARP), `psiphon-tunnel-core`, `openvpn` (Riseup TUN mode), a userspace Riseup helper (proxy mode), `opencode` |
-| **Privileges** | `root` for tunnel mode (iptables, TUN) and for Riseup TUN mode (TUN, `SO_BINDTODEVICE`); none for WARP/Psiphon proxy mode or a Riseup userspace helper |
+| **Optional engines** | `warp-cli` (Cloudflare WARP), `psiphon-tunnel-core`, `openvpn` (Riseup TUN mode), the bundled userspace Riseup proxy (proxy mode), `opencode` |
+| **Privileges** | `root` for tunnel mode (iptables, TUN) and for Riseup TUN mode (TUN, `SO_BINDTODEVICE`); none for WARP/Psiphon proxy mode or the bundled Riseup userspace proxy |
 | **Platform** | Linux. Verified on Ubuntu 22.04/24.04 VMs and GitHub Codespaces |
 | **Riseup account** | None. Riseup issues an anonymous client certificate through its public API |
 
 Riseup is optional. TUN mode needs `openvpn`, root, and `/dev/net/tun`; proxy
-mode needs an operator-supplied userspace helper instead. If neither is
-present, `ouc doctor` reports Riseup as unavailable and the ladder stops at
-Psiphon. The installer can add the distro OpenVPN package with
-`--with-openvpn`; it never installs OpenVPN or a userspace helper by default.
+mode uses the bundled userspace helper and needs no root or TUN device. If
+neither is present, `ouc doctor` reports Riseup as unavailable and the ladder
+stops at Psiphon. The installer can add the distro OpenVPN package with
+`--with-openvpn`. It builds the userspace helper when a Go toolchain is
+available (or installs a prebuilt pair from `helpers/riseup-proxy/bin`), and
+skips it with `--without-riseup-proxy`.
 
 ## Quickstart
 
@@ -116,15 +118,15 @@ git clone https://github.com/aminmozaffari23-cmyk/opencode-unlimited
 cd opencode-unlimited
 
 sudo ./install.sh --with-openvpn   # tunnel mode, WARP + Psiphon + Riseup
-sudo ./install.sh --proxy          # proxy mode, WARP + Psiphon (no TUN)
+sudo ./install.sh --proxy          # proxy mode, WARP + Psiphon + Riseup userspace
 ```
 
 Add `--with-openvpn` to a proxy install only if the host also has root and a
 usable `/dev/net/tun`; Riseup TUN mode creates its own device and does not run
-inside an unprivileged proxy-only container. For an unprivileged container, set
-`OUC_RISEUP_MODE=proxy` and point `OUC_RISEUP_PROXY_BIN` at a userspace helper
-you trust and audit; none is bundled (see [Riseup proxy
-mode](#riseup-proxy-mode-unprivileged-helper-required)).
+inside an unprivileged proxy-only container. On a host without a TUN device the
+installer builds the bundled userspace helper and persists
+`OUC_RISEUP_MODE=proxy` automatically. See [Riseup proxy
+mode](#riseup-proxy-mode-unprivileged-built-in-helper).
 
 ### Proxy mode (Codespaces, containers, unprivileged)
 
@@ -239,61 +241,56 @@ Riseup exits are IPv4. When Riseup carries traffic, the IPv6 `/etc/hosts` pin is
 lifted so `opencode` does not send requests to an address the tunnel cannot
 carry. The pin is restored when WARP returns.
 
-### Riseup proxy mode (unprivileged, helper required)
+### Riseup proxy mode (unprivileged, built-in helper)
 
 Riseup does not publish a SOCKS5 or HTTP endpoint. Its service document
 advertises only `openvpn` and `obfs4`, and its OpenVPN profile sets
 `openvpn_configuration.dev = "tun"`. Stock OpenVPN cannot expose an inbound
 proxy: `--socks-proxy` and `--http-proxy` are outbound client options, and
-`--dev null` is a test device, not a userspace network stack. The default
+`--dev null` is a test device, not a userspace network stack. The historical
 backend is therefore host-mode OpenVPN with a TUN device and root.
 
-A userspace engine is technically possible, and a prototype was verified
-against Riseup. A Go OpenVPN client plus a userspace TCP/IP stack carried a
-SOCKS5 request to `https://api64.ipify.org` and returned the Riseup exit
-`51.159.198.48` while the host's direct address was `4.155.74.49`, with no
-root, no TUN device, and no host-mode OpenVPN. It is not bundled because the
-prototype fails open: `galang-rs/ovpn` sets `InsecureSkipVerify: true`, and its
-CA callback logs the verification error and returns `nil` ("continuing
-anyway"). A malicious or misissued gateway certificate would be accepted. That
-is not a trade-off this project will make silently, so the insecure prototype
-stays out of the tree.
-
-Instead, proxy mode delegates to a helper you supply and audit:
+Proxy mode uses the helper in [`helpers/riseup-proxy`](helpers/riseup-proxy):
+a small Go launcher for sing-box with its `openvpn-client` endpoint. It runs
+entirely in userspace — no root, no `/dev/net/tun`, no route or firewall
+changes. The helper parses the profile written by `ouc`, writes a narrow
+sing-box configuration, and `exec`s the pinned binary.
 
 ```bash
-export OUC_RISEUP_MODE=proxy
-export OUC_RISEUP_PROXY_BIN=/usr/local/bin/riseup-userspace-proxy
+# install.sh builds it when Go 1.21+ (plus git and patch) is available
+sudo ./install.sh
 
-# Fully unprivileged: supervisor, bridge, and helper all run as your user.
-export OUC_DISABLE_KILL_SWITCH=1   # installing firewall rules needs root
+# or build it explicitly from a checkout
+./helpers/riseup-proxy/build.sh
+
+# fully unprivileged use: controller, bridge and helper all run as you
+export OUC_RISEUP_MODE=proxy
 ouc start --portable
 ouc hop --backend riseup           # no sudo, no TUN, no host-mode OpenVPN
 ```
 
-The helper itself needs no TUN device and no root-only capability. On a normal
-system install the supervisor already runs as root and `ouc hop` delegates to
-it; the helper then runs as root, but still needs no TUN device or host-mode
-OpenVPN. In the portable deployment above nothing runs as root, so the
-owner-scoped guard is disabled explicitly and the helper must be trusted to
-keep proxied traffic inside its tunnel.
+`OUC_RISEUP_PROXY_BIN` still replaces the bundled launcher with an
+operator-supplied helper that implements the same contract. The built-in
+helper is the default; the override is an escape hatch, not a requirement.
 
-`ouc` still fetches the anonymous certificate, CA, and gateway document, writes
-the profile to `$OUC_STATE_DIR/riseup/openvpn.conf`, and starts the helper in
-the foreground with:
+`ouc` fetches the anonymous certificate, CA, and gateway document, writes the
+profile to `$OUC_STATE_DIR/riseup/openvpn.conf`, and starts the helper in the
+foreground with:
 
 ```text
-<helper> --config <openvpn.conf> --listen 127.0.0.1:9070 --dns 10.41.0.1
+<helper> --config <openvpn.conf> --listen 127.0.0.1:9070 --dns <hint>
 ```
 
 The helper contract is:
 
-- Read the generated OpenVPN profile (`remote`, `proto`, `ca`, `cert`, `key`)
-  and establish the tunnel in userspace. Do not create a TUN device.
-- Verify the gateway certificate against the configured CA with hostname
-  checking. Never continue after a verification failure.
-- Bind a SOCKS5 listener on `--listen`, resolve names through `--dns` inside
-  the tunnel, and send all proxied traffic through the tunnel.
+- Read the generated OpenVPN profile (`remote`, `proto`, `ca`, `cert`, `key`,
+  and the `# ouc-tls-server-name` hint) and establish the tunnel in userspace.
+  Do not create a TUN device.
+- Verify the gateway certificate against the configured CA with hostname and
+  validity checking. Never continue after a verification failure.
+- Bind a SOCKS5 listener on `--listen` and send all proxied traffic through the
+  tunnel. The bundled helper uses the DNS resolver pushed by the gateway; the
+  `--dns` value is only a hint for external helpers.
 - Stay in the foreground, log to stdout/stderr, and exit non-zero when the
   tunnel drops. `ouc` supervises the process, rotates it on failure, and
   refuses to trust a SOCKS port owned by a different PID.
@@ -302,8 +299,58 @@ In proxy mode `ouc` skips the `riseup-socks` relay (the helper owns the SOCKS
 port), performs no root check for the Riseup engine, and uses the owner-scoped
 `proxy` guard dialect when the kill switch is enabled. The helper runs as the
 account that starts it, so it needs no privileged port and installs no firewall
-rule. No helper is included in this repository or the installer;
-`OUC_RISEUP_MODE=tun` remains the default.
+rule. On a host without a TUN device, `install.sh` builds the helper and makes
+`proxy` the persisted Riseup mode; root installations keep `tun` unless the
+operator chooses otherwise.
+
+#### Strict TLS
+
+sing-openvpn normally sets `InsecureSkipVerify: true` and performs its own
+chain check in a callback. That still bypasses Go's hostname verification. The
+patch in `helpers/riseup-proxy/patches/` removes the bypass, sets
+`ServerName` from the profile's TLS name, and rejects a profile that has no
+name. Go then verifies the chain, the certificate name and the validity window
+before the library's additional OpenVPN checks run. There is no fail-open path
+and no `InsecureSkipVerify` in the built dependency.
+
+Riseup's gateway certificate is issued for the short node name
+(`vpn02-par`), not the public DNS name (`vpn02-par.riseup.net`). `ouc` derives
+that short name from the gateway host and writes it into the profile as
+`# ouc-tls-server-name`; `OUC_RISEUP_TLS_SERVER_NAME` overrides it.
+
+The earlier `galang-rs/ovpn` prototype is still rejected: it sets
+`InsecureSkipVerify: true` and its CA callback logs the verification error and
+returns `nil` ("continuing anyway"). A malicious or misissued gateway
+certificate would be accepted. The bundled engine exists because a maintained
+implementation can do this without that trade-off.
+
+#### Building and third-party code
+
+`build.sh` pins sing-box commit
+`64417bc8e802367a2fb25edaddf6dee06bbed29c` and sing-openvpn
+`v0.1.1-0.20261125120933-28a40b4ceb1f`, builds with `-tags with_openvpn`,
+forces `CGO_ENABLED=0`, and checks that the strict-TLS patch really removed
+`InsecureSkipVerify: true`. A checksum-pinned tarball can be installed instead:
+
+```bash
+./helpers/riseup-proxy/build.sh --prefix /some/prefix \
+  --prebuilt https://example.invalid/ouc-riseup-proxy-linux-amd64.tar.gz \
+  --sha256 <64-hex-digest>
+```
+
+Both sing-box and sing-openvpn are GPL-3.0-or-later; sing-box also asks that
+derivative works not use its name or imply association. See
+[`helpers/riseup-proxy/NOTICE`](helpers/riseup-proxy/NOTICE) for the source
+offer and the exact pins. The helper rejects `tls-crypt`, `tls-auth`,
+compression and multiple `remote` directives rather than approximating them.
+
+Live qualification with the bundled binary: the tunnel established to Riseup
+gateway `51.159.197.108:1194`, `https://api64.ipify.org` returned
+`51.159.198.48` through SOCKS5 while the host's direct egress was
+`2a09:bac1:76c0:830::2e9:a7`, DNS was resolved through the pushed
+`10.42.0.1`, and a wrong CA was rejected with
+`x509: certificate signed by unknown authority`. No root or TUN device was
+used.
 
 ### Rotation is not a restart
 
@@ -385,7 +432,8 @@ offline tests plus one live tunnel/relay check, not a multi-gateway live soak.
 | — | A foreground `hop` outlives its caller | `ouc stop` reaps it, releases the rotation lock, and says what it stopped | `t97` |
 | — | Tunnel mode falls back to Psiphon | WARP's TUN is taken down via `mode proxy` (resolver kept), pin lifted before the probe, opencode handed the bridge, full tunnel guard re-armed on return; a failed fallback leaves WARP up | `t95` |
 | — | Riseup gateway fails or cycles | next gateway is tried; state records the gateway; a failed rotation tears down OpenVPN and the relay and restores the prior route | `t107` |
-| — | Riseup proxy mode with an operator helper | no root, no openvpn, no TUN; a portable user-level supervisor completes the hop with no sudo; the helper owns the SOCKS port; no relay is spawned; the profile is userspace-shaped; status and doctor report proxy mode | `t107` |
+| — | Riseup proxy mode with the bundled helper | no root, no openvpn, no TUN; a portable user-level supervisor completes the hop with no sudo; the helper owns the SOCKS port; no relay is spawned; the profile is userspace-shaped; status and doctor report proxy mode and the strict TLS name | `t107`, `t108` |
+| — | The bundled helper is built without the OpenVPN tag or with a wrong certificate | the build is refused, and an invalid CA aborts the endpoint instead of falling back to direct egress | `t108`, live check |
 | — | Riseup relay receives a hostname target | ATYP=3 is decoded and forwarded; numeric and domain-name round-trips both work | `t107` |
 | — | Psiphon hands over to Riseup, or Riseup returns to WARP | the old fallback is stopped, the bridge is repointed, and the old tunnel does not keep its SOCKS port | `t107` |
 
@@ -456,16 +504,17 @@ Environment always wins over `config.json`. The ones that matter for the ladder:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `OUC_RISEUP_MODE` | `tun` | `tun` = host-mode OpenVPN + root relay · `proxy` = operator-supplied userspace engine |
+| `OUC_RISEUP_MODE` | root: `tun` · unprivileged: `proxy` | `tun` = host-mode OpenVPN + root relay · `proxy` = bundled userspace engine (or `OUC_RISEUP_PROXY_BIN`) |
 | `OUC_RISEUP_BIN` | auto-detected | `openvpn` binary path (TUN mode) |
-| `OUC_RISEUP_PROXY_BIN` | — | Foreground userspace OpenVPN-to-SOCKS5 helper; required by `proxy` mode |
+| `OUC_RISEUP_PROXY_BIN` | bundled helper | Override the userspace OpenVPN-to-SOCKS5 helper |
+| `OUC_RISEUP_TLS_SERVER_NAME` | derived from gateway host | Certificate name used for strict TLS (for example `vpn02-par`) |
 | `OUC_RISEUP_IFACE` | `ouc-riseup` | TUN device created by OpenVPN (TUN mode) |
 | `OUC_RISEUP_SOCKS_HOST` | `127.0.0.1` | Relay or helper listen host; mirrored into `active_socks_host` |
 | `OUC_RISEUP_SOCKS_PORT` | `9070` | SOCKS5 port owned by the relay (TUN) or helper (proxy) |
 | `OUC_RISEUP_START_WAIT` | `45` | Seconds to wait for the TUN device or the helper's SOCKS listener |
 | `OUC_RISEUP_GATEWAY` | — | Restrict to a gateway host, IP, or location |
 | `OUC_RISEUP_REGION` | — | Restrict gateways by location substring |
-| `OUC_RISEUP_DNS` | `10.41.0.1` | Resolver reached through the tunnel |
+| `OUC_RISEUP_DNS` | `10.41.0.1` | TUN-mode resolver; the proxy uses the resolver pushed by the gateway |
 | `OUC_RISEUP_REFRESH` | `86400` | Seconds before the gateway document is refreshed |
 | `OUC_RISEUP_EIP_FILE` | — | Offline/air-gapped gateway document instead of the API |
 | `OUC_RISEUP_CERT_FILE` | — | Offline/air-gapped client key+certificate bundle |
@@ -491,9 +540,10 @@ if you build one:
   Codespaces runs in this repository were done.
 * **Riseup TUN mode** needs `openvpn`, root, and `/dev/net/tun` even when WARP
   is in proxy mode, because it creates its own TUN device and a root-owned
-  relay. **Riseup proxy mode** needs no root or TUN, but it requires an
-  operator-supplied userspace helper (not bundled); without one, an
-  unprivileged proxy-only container cannot use the third rung.
+  relay. **Riseup proxy mode** needs no root or TUN; it uses the bundled
+  userspace helper. The installer builds it when Go is available, so an
+  unprivileged proxy-only container can use the third rung without host-mode
+  OpenVPN.
 * `state.json`, locks and pidfiles live in `OUC_STATE_DIR`; mount it if you want
   the blacklist to survive a container restart.
 
@@ -530,18 +580,19 @@ if you build one:
 8. **Riseup TUN mode depends on OpenVPN, root, and a usable TUN device.** The
    controller detects `openvpn` but does not install it by default;
    `--with-openvpn` opts into the distro package. Without all three, the ladder
-   stops at Psiphon unless proxy mode is configured. **Proxy mode removes the
-   root and TUN requirement, not the trust requirement:** you must supply and
-   audit a userspace engine, and none is bundled because the tested prototype
-   fails open on TLS verification. Riseup is also IPv4-only, and only traffic
-   through the Riseup relay or helper is scoped to its tunnel — it is not a
-   full-host VPN replacement. Its anonymous certificate API and gateway
-   document are third-party services; they can change, rate-limit, or
-   disappear without notice.
+   uses the bundled userspace proxy (or stops at Psiphon if it was skipped).
+   **Proxy mode removes the root and TUN requirement.** It still runs a
+   third-party data plane: sing-box and sing-openvpn are pinned and patched for
+   strict TLS, but you should review `helpers/riseup-proxy/NOTICE` and the pins.
+   Riseup is also IPv4-only, and only traffic through the Riseup relay or
+   helper is scoped to its tunnel — it is not a full-host VPN replacement. Its
+   anonymous certificate API and gateway document are third-party services;
+   they can change, rate-limit, or disappear without notice.
 9. **The Riseup live check covered one gateway and one exit address.** Gateway
    cycling, failure recovery, and the Psiphon→Riseup/WARP handovers are covered
-   offline by `t107`, not by a multi-hour live soak. The live check used
-   `OUC_VERIFY=0`, so it proves tunnel and relay egress, not a model request.
+   offline by `t107` and `t108`, not by a multi-hour live soak. The live check
+   used `OUC_VERIFY=0`, so it proves tunnel and relay egress, not a model
+   request.
 
 ## Evidence
 
@@ -557,7 +608,8 @@ JSON it writes is uploaded as a workflow artifact and copied into
 | Suite | Result |
 | --- | --- |
 | Offline suite (`tests/run_tests.sh --offline`) | **95 passed / 0 failed / 6 skipped** |
-| Riseup backend (`tests/t107_riseup_backend.py`) | **23/23 passing** as root on a disposable runner; without root, the 15 unprivileged cases pass and the 8 root-only cases skip |
+| Riseup backend (`tests/t107_riseup_backend.py`) | **26/26 passing** as root on a disposable runner; without root, the 18 unprivileged cases pass and the 8 root-only cases skip |
+| Riseup userspace helper (`tests/t108_riseup_proxy_helper.py`) | **19/19 passing**: profile mapping, strict-TLS patch, build policy, checksum-pinned prebuilt, Go unit tests |
 | Chaos (`tests/chaos.sh`) | **8/8 scenarios recovered** |
 | `opencode-free-pi` Node suite | **90/90 passing** |
 | `opencode-free-pi` bridge tests | **9/9 passing**, including free-tier 429 rotation/retry |
@@ -592,14 +644,16 @@ This proves a real OpenVPN tunnel and userspace SOCKS5 relay. It does not prove
 a model request or every Riseup gateway. The disposable Codespace was deleted
 after the run; no credentials were written to the repository or logs.
 
-The unprivileged prototype used a separate disposable Codespace and a
-throwaway certificate. With no root and no `/dev/net/tun`, the same SOCKS5
+The bundled userspace engine was built from the pinned sing-box and
+sing-openvpn sources with the strict-TLS patch, then qualified on a separate
+disposable Codespace. With no root and no `/dev/net/tun`, the same SOCKS5
 request returned `51.159.198.48` through the userspace tunnel while the direct
-address was `4.155.74.49`. That run proved the mechanism, not production
-safety: the prototype's TLS verifier is fail-open, which is why no helper is
-shipped. Proxy mode is covered offline by `t107` with a fake helper, including a
-portable user-level supervisor started without sudo; it has not been qualified
-against a production userspace engine because none is bundled.
+address was `2a09:bac1:76c0:830::2e9:a7`. A gateway presented with the wrong CA
+was rejected with `x509: certificate signed by unknown authority`, and DNS was
+resolved through the pushed `10.42.0.1`. `t107` covers the lifecycle with a fake
+helper (including a portable user-level supervisor without sudo); `t108` covers
+the profile mapping, the strict-TLS patch, the build script's refusal to ship
+`InsecureSkipVerify: true`, and the checksum-pinned prebuilt path.
 
 ### Live harness evidence
 
@@ -635,7 +689,8 @@ absent file means "not run", not "passed".
 
 | Version | Headline |
 | --- | --- |
-| **2.7.1** | Optional Riseup proxy mode for hosts without root or TUN: `OUC_RISEUP_MODE=proxy` delegates to an operator-supplied userspace OpenVPN-to-SOCKS5 helper, skips the `riseup-socks` relay, and uses the owner-scoped guard. No helper is bundled because the tested prototype fails open on TLS verification. Default remains `tun` |
+| **2.7.2** | Riseup proxy mode ships a maintained userspace engine: a small Go launcher for sing-box pinned to `64417bc` with the OpenVPN endpoint, plus a strict-TLS sing-openvpn patch that removes `InsecureSkipVerify`, verifies the gateway's short certificate name, and rejects a profile without one. `install.sh` builds it when Go is available or installs a checksum-pinned prebuilt; unprivileged hosts default to proxy mode. Live leak and wrong-CA checks recorded in `TEST_RESULTS.md` |
+| **2.7.1** | Optional Riseup proxy mode for hosts without root or TUN: `OUC_RISEUP_MODE=proxy` delegated to an operator-supplied userspace OpenVPN-to-SOCKS5 helper, skipped the `riseup-socks` relay, and used the owner-scoped guard. A helper was not yet bundled because the tested prototype failed open on TLS verification |
 | **2.7.0** | Riseup becomes the third rung: anonymous certificate API, host-mode OpenVPN with `--route-nopull`, and a root-owned userspace SOCKS5 relay bound to the tunnel. The bridge epoch now includes `route_generation`, failed fallbacks restore the live prior route, uninstall removes only installer-owned Psiphon binaries, and the Riseup relay accepts hostname targets |
 | **2.6.5** | The tunnel-mode fallback actually moves: WARP's TUN comes down (`mode proxy`, resolver kept) before Psiphon is probed, the pin is lifted before the probe, opencode is handed the bridge while Psiphon carries traffic, and the full tunnel guard is re-armed on return. The exit probe now measures the bridge instead of the host, `OUC_KILLSWITCH=1` re-arms a guard a proxy install disabled, and the rotation budget scales with the region list |
 | **2.6.4** | `ouc stop` reaps orphaned tunnels even with a stale pidfile, ownership is the config path not the binary name, and a daemon-spawned continuation no longer refuses for lack of a model |

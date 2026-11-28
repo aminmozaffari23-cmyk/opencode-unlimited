@@ -1,18 +1,23 @@
 # OpenCode + ouc: the current beginner guide
 
-**Controller:** v2.7.1 · **Engines:** WARP (primary) + Psiphon (automatic fallback) + Riseup (third rung) · **Modes:** tunnel mode and proxy mode.
+**Controller:** v2.7.2 · **Engines:** WARP (primary) + Psiphon (automatic fallback) + Riseup (third rung) · **Modes:** tunnel mode and proxy mode.
 
 This guide was updated **after the executed follow-up tests, complete MiniMax task, installed Codespace update, and installed smoke tests**. For the detailed chronology, qualifications, and unsuccessful attempts, read the [English execution report](docs/reports/transport-resilience-follow-up.md). The [previous guide](docs/history/opencode-v2-first-qualification-guide.md) is preserved unchanged as historical evidence.
 
-> **The one new idea in v2.7.1, in plain English.** The tool has *three*
-> engines now. **WARP** is the first choice — it gives you a fresh address by
-> rotating to a new IPv6 block. But sometimes WARP itself is blocked (the
-> provider refuses every WARP address). When that happens, the tool
-> automatically switches to **Psiphon**, a completely separate engine, and
-> keeps your session going. If Psiphon's regions are exhausted or cannot carry
-> traffic, it moves to **Riseup**, a third engine reached through OpenVPN. You
-> do not have to do anything: it notices the failure, hands over, and hands
-> back when WARP recovers. `ouc status` shows which engine is active right now.
+> **The three-engine idea, in plain English.** The tool has *three* engines.
+> **WARP** is the first choice — it gives you a fresh address by rotating to a
+> new IPv6 block. But sometimes WARP itself is blocked (the provider refuses
+> every WARP address). When that happens, the tool automatically switches to
+> **Psiphon**, a completely separate engine, and keeps your session going. If
+> Psiphon's regions are exhausted or cannot carry traffic, it moves to
+> **Riseup**, a third engine reached through OpenVPN. You do not have to do
+> anything: it notices the failure, hands over, and hands back when WARP
+> recovers. `ouc status` shows which engine is active right now.
+>
+> **The one new idea in v2.7.2, in plain English.** Riseup can now run without
+> root or a TUN device. The tool ships a small, maintained userspace engine
+> instead of asking you to find one. It still verifies the gateway certificate
+> strictly, and a profile without a verifiable certificate name is refused.
 
 ## 1. The simple daily command
 
@@ -40,7 +45,7 @@ Other shells and non-interactive scripts do not necessarily load this Bash funct
 - **ouc** supervises managed calls, records task progress, and coordinates network recovery.
 - **WARP** is the primary engine. It supplies the connection and can rotate to a fresh IPv6 block when your quota runs out.
 - **Psiphon** is the second rung. If WARP is blocked, ouc switches to Psiphon automatically and keeps the same session alive. You can also force it with `ouc hop --backend psiphon`.
-- **Riseup** is the third rung. If Psiphon's regions are exhausted or cannot carry traffic, ouc starts an OpenVPN tunnel and a root-owned SOCKS5 relay. You can force it with `ouc hop --backend riseup`; by default it requires `openvpn`, root, and `/dev/net/tun`. If you cannot use root or TUN, an optional proxy mode (`OUC_RISEUP_MODE=proxy` plus `OUC_RISEUP_PROXY_BIN`) delegates the tunnel to a userspace helper you supply and audit; `ouc start --portable` then runs the supervisor, bridge, and helper as your user. No helper is bundled, because the tested prototype accepts an invalid gateway certificate.
+- **Riseup** is the third rung. If Psiphon's regions are exhausted or cannot carry traffic, ouc starts a Riseup tunnel. The historical mode uses OpenVPN plus a root-owned SOCKS5 relay and needs `openvpn`, root, and `/dev/net/tun`. Proxy mode uses the bundled userspace engine (`helpers/riseup-proxy`) and needs none of them; `ouc start --portable` runs the supervisor, bridge, and helper as your user. You can force it with `ouc hop --backend riseup`. The bundled engine verifies the gateway certificate and its short name; there is no fail-open TLS path. On a host without a TUN device the installer builds it and defaults Riseup to proxy mode.
 - The **HTTP bridge** adapts OpenCode's HTTP-proxy support to whichever engine's SOCKS proxy is active (WARP on 40000, Psiphon on 9060, Riseup on 9070), so OpenCode always talks to one local address.
 - A **supervisor** is a background process keeping runtime components healthy.
 - A **session** is a particular model conversation. A model name, project directory, and session ID are different pieces of context.
@@ -68,7 +73,7 @@ Proxy settings are applied to the OpenCode subprocess tree only, not globally to
 ## 3. Check the installed build
 
 ```bash
-ouc --version     # → 2.7.1
+ouc --version     # → 2.7.2
 ouc status        # which engine is active, is the supervisor alive
 ouc doctor        # checks ALL THREE engines: WARP, Psiphon and Riseup
 sha256sum /usr/local/lib/opencode-unlimited/ouc.py
@@ -78,13 +83,14 @@ sha256sum /usr/local/lib/opencode-unlimited/ouc.py
 
 ```text
   ✓ psiphon fallback: ready (/usr/local/bin/psiphon-tunnel-core)
-  ✓ riseup fallback: ready (/usr/sbin/openvpn)
+  ✓ riseup fallback (proxy): ready (/usr/local/lib/opencode-unlimited/riseup-proxy/ouc-riseup-proxy)
 ```
 
 If Psiphon is missing it tells you the exact fix
-(`sudo bash install.sh --with-psiphon`). Riseup is optional: install OpenVPN
-with `sudo bash install.sh --with-openvpn`; without it, the ladder stops at
-Psiphon. `status` and `doctor` check
+(`sudo bash install.sh --with-psiphon`). Riseup is optional: TUN mode needs
+OpenVPN (`sudo bash install.sh --with-openvpn`); proxy mode uses the bundled
+helper. On a host without a TUN device the installer builds the helper when Go
+is available and defaults Riseup to proxy mode. `status` and `doctor` check
 runtime/connection conditions; they do not establish that every free model is
 currently available. A model listing, changed IP, successful curl, or
 successful different model is not proof that your chosen model can complete
@@ -167,8 +173,9 @@ fallback ladder takes over:
 3. It verifies Psiphon with a real request before trusting it.
 4. If Psiphon cannot produce a working exit, or every configured region has
    been cycled, it **escalates to Riseup** when its engine is available.
-   The default is a host-mode OpenVPN tunnel plus a root-owned SOCKS5 relay.
-   Proxy mode replaces both with an operator-supplied userspace helper.
+   The historical mode is a host-mode OpenVPN tunnel plus a root-owned SOCKS5
+   relay. Proxy mode uses the bundled userspace helper and needs neither root
+   nor a TUN device.
 5. When WARP recovers, it hands back automatically and re-arms the tunnel
    guard and the IPv6 pin.
 

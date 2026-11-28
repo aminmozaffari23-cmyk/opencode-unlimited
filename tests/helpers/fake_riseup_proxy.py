@@ -29,6 +29,12 @@ def record(entry: dict) -> None:
 
 def main() -> int:
     argv = sys.argv[1:]
+    if "--version" in argv:
+        print("2.7.2-fake")
+        return 0
+    if "--check" in argv:
+        print("ok: fake userspace Riseup proxy")
+        return 0
     config_path = ""
     listen = ""
     dns = ""

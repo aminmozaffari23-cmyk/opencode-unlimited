@@ -67,7 +67,7 @@ import time
 import urllib.request
 import uuid
 
-VERSION = "2.7.1"
+VERSION = "2.7.2"
 BRAND = "opencode-unlimited"
 DEFAULT_STATE_DIR = "/var/lib/opencode-unlimited"
 UNIT_NAME = "opencode-unlimited.service"
@@ -75,6 +75,28 @@ UNIT_DIR = os.environ.get("OUC_UNIT_DIR", "/etc/systemd/system")
 UNIT_PATH = os.path.join(UNIT_DIR, UNIT_NAME)
 LIB_DIR = os.environ.get("OUC_LIB_DIR", "/usr/local/lib/opencode-unlimited")
 BIN_PATH = os.environ.get("OUC_BIN_PATH", "/usr/local/bin/ouc")
+
+
+def _builtin_riseup_proxy() -> str:
+    """Return the bundled userspace helper when this checkout or install has it.
+
+    The source checkout keeps the helper under ``helpers/riseup-proxy``; the
+    installer puts it next to ``ouc.py`` under ``riseup-proxy``. The helper is
+    an ordinary executable, not a setuid program, and is always started as the
+    user that owns the supervisor (or the invoking user in portable mode).
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = (
+        os.path.join(here, "riseup-proxy", "ouc-riseup-proxy"),
+        os.path.join(here, "helpers", "riseup-proxy", "bin",
+                     "ouc-riseup-proxy"),
+        os.path.join(here, "helpers", "riseup-proxy", "ouc-riseup-proxy"),
+        os.path.join(LIB_DIR, "riseup-proxy", "ouc-riseup-proxy"),
+    )
+    for path in candidates:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return ""
 
 # Quota-wall signatures. opencode >= 1.19 writes:
 #   AI_APICallError: Free usage limit reached. Free models work in OpenCode ...
@@ -408,11 +430,16 @@ class Config:
         self.riseup_bin = os.environ.get("OUC_RISEUP_BIN") or which(
             "openvpn", "/usr/sbin/openvpn", "/usr/local/sbin/openvpn",
             "/usr/bin/openvpn")
-        # `tun` is the historical host-mode backend. `proxy` delegates the
-        # userspace OpenVPN engine to an operator-supplied helper; stock
-        # OpenVPN cannot provide one (see README, "Riseup proxy mode").
-        raw_riseup_mode = (os.environ.get("OUC_RISEUP_MODE")
-                           or disk.get("riseup_mode") or "tun")
+        # `tun` is the historical host-mode backend. `proxy` runs the bundled
+        # userspace helper (sing-box with its OpenVPN endpoint) and needs no
+        # root or TUN device. Unprivileged controllers default to proxy so a
+        # portable install can use Riseup without asking for sudo; root keeps
+        # the historical TUN default. OUC_RISEUP_PROXY_BIN remains an escape
+        # hatch for an operator-supplied helper.
+        raw_riseup_mode = os.environ.get("OUC_RISEUP_MODE") or disk.get(
+            "riseup_mode")
+        if not raw_riseup_mode:
+            raw_riseup_mode = "tun" if os.geteuid() == 0 else "proxy"
         self.riseup_mode = str(raw_riseup_mode).strip().lower()
         self.riseup_mode_error = ""
         if self.riseup_mode not in ("tun", "proxy"):
@@ -420,7 +447,12 @@ class Config:
                 f"unknown OUC_RISEUP_MODE={raw_riseup_mode!r}; expected "
                 "'tun' or 'proxy'")
         self.riseup_proxy_bin = (os.environ.get("OUC_RISEUP_PROXY_BIN")
-                                 or disk.get("riseup_proxy_bin") or "")
+                                 or disk.get("riseup_proxy_bin")
+                                 or _builtin_riseup_proxy())
+        self.riseup_tls_server_name = (
+            os.environ.get("OUC_RISEUP_TLS_SERVER_NAME")
+            or disk.get("riseup_tls_server_name") or "")
+        self._riseup_proxy_check = None
         self.riseup_dir = os.path.join(self.state_dir, "riseup")
         self.riseup_config = os.path.join(self.riseup_dir, "openvpn.conf")
         self.riseup_ca = os.path.join(self.riseup_dir, "ca.crt")
@@ -712,6 +744,7 @@ class Config:
             "riseup_bin": self.riseup_bin,
             "riseup_mode": self.riseup_mode,
             "riseup_proxy_bin": self.riseup_proxy_bin,
+            "riseup_tls_server_name": self.riseup_tls_server_name,
             "riseup_iface": self.riseup_iface,
             "riseup_socks_host": self.riseup_socks_host,
             "riseup_socks_port": self.riseup_socks_port,
@@ -3295,14 +3328,40 @@ class Riseup:
         if self.cfg.riseup_mode == "proxy":
             path = self.engine_bin()
             if not path:
-                return False, ("Riseup proxy mode needs a userspace "
-                               "OpenVPN-to-SOCKS5 helper; set "
-                               "OUC_RISEUP_PROXY_BIN (stock openvpn cannot do "
-                               "this — see README, 'Riseup proxy mode')")
+                return False, ("Riseup proxy mode needs the built-in userspace "
+                               "helper; build it with "
+                               "helpers/riseup-proxy/build.sh or set "
+                               "OUC_RISEUP_PROXY_BIN")
             if not os.path.isfile(path):
                 return False, f"userspace Riseup proxy missing: {path}"
             if not os.access(path, os.X_OK):
                 return False, f"userspace Riseup proxy is not executable: {path}"
+            # The bundled helper is a thin launcher for the pinned sing-box
+            # binary. Ask it to validate that binary once per mtime so a
+            # half-finished build is reported by status/doctor instead of
+            # failing only after a hop.
+            if os.path.basename(path) == "ouc-riseup-proxy":
+                try:
+                    key = (path, os.path.getmtime(path))
+                except OSError:
+                    key = (path, 0)
+                if self._riseup_proxy_check and self._riseup_proxy_check[0] == key:
+                    return self._riseup_proxy_check[1]
+                try:
+                    proc = subprocess.run(
+                        [path, "--check"], stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True, timeout=15)
+                    if proc.returncode == 0:
+                        result = (True, path)
+                    else:
+                        detail = (proc.stderr or proc.stdout).strip().splitlines()
+                        result = (False, detail[-1] if detail else
+                                  f"userspace Riseup proxy check failed "
+                                  f"rc={proc.returncode}")
+                except (OSError, subprocess.SubprocessError) as exc:
+                    result = (False, f"userspace Riseup proxy check failed: {exc}")
+                self._riseup_proxy_check = (key, result)
+                return result
             return True, path
         path = self.engine_bin()
         if not path:
@@ -3322,6 +3381,19 @@ class Riseup:
                 cmd = fh.read().replace(b"\0", b" ").decode(errors="replace")
         except OSError:
             return 0
+        if self.cfg.riseup_mode == "proxy":
+            # The bundled helper replaces itself with sing-box via exec, so the
+            # pidfile stays valid but the command line becomes
+            # `sing-box run -c <profile>.singbox.json`. Accept either form, and
+            # require the private generated path so a stray `sing-box` cannot
+            # inherit the pidfile.
+            generated = self.cfg.riseup_config + ".singbox.json"
+            helper = os.path.basename(self.cfg.riseup_proxy_bin or "")
+            if generated in cmd:
+                return pid
+            if helper and helper in cmd and self.cfg.riseup_config in cmd:
+                return pid
+            return 0
         needle = self.engine_name().lower()
         return pid if needle and needle in cmd.lower() else 0
 
@@ -3339,8 +3411,11 @@ class Riseup:
 
     def _orphan_pids(self) -> list:
         mine = os.path.abspath(self.cfg.riseup_config)
-        needle = self.engine_name().lower()
         found = []
+        proxy = self.cfg.riseup_mode == "proxy"
+        generated = mine + ".singbox.json"
+        helper = os.path.basename(self.cfg.riseup_proxy_bin or "")
+        needle = self.engine_name().lower()
         try:
             entries = os.listdir("/proc")
         except OSError:
@@ -3352,6 +3427,11 @@ class Riseup:
                 with open(f"/proc/{entry}/cmdline", "rb") as fh:
                     cmd = fh.read().replace(b"\0", b" ").decode(errors="replace")
             except OSError:
+                continue
+            if proxy:
+                if generated in cmd or (helper and helper in cmd
+                                        and mine in cmd):
+                    found.append(int(entry))
                 continue
             if needle and needle in cmd.lower() and mine in cmd:
                 found.append(int(entry))
@@ -3520,6 +3600,16 @@ class Riseup:
         ]
         if not userspace:
             lines.append("route-nopull")
+        else:
+            # Riseup's gateway certificate is issued for the short node name
+            # (`vpn02-par`), not the public DNS name (`vpn02-par.riseup.net`).
+            # The helper uses this as tls.server_name, so Go verifies the chain
+            # and the certificate name instead of falling back to unverified
+            # TLS. OUC_RISEUP_TLS_SERVER_NAME overrides the derived name.
+            tls_name = (self.cfg.riseup_tls_server_name
+                        or (gw.get("host") or "").split(".")[0])
+            if tls_name:
+                lines.append(f"# ouc-tls-server-name {tls_name}")
         lines += ["ping 10", "ping-restart 60"]
         return "\n".join(lines) + "\n"
 
@@ -3606,12 +3696,14 @@ class Riseup:
         return relay or tunnel
 
     def _start_proxy(self, gw: dict, wait: "float | None" = None) -> tuple:
-        """Start the operator-supplied userspace OpenVPN-to-SOCKS5 engine.
+        """Start the userspace OpenVPN-to-SOCKS5 engine.
 
-        The helper must run in the foreground, bind the requested SOCKS5
-        listener, and carry DNS through the tunnel. It is deliberately not
-        bundled: the userspace OpenVPN stacks that exist today are not safe
-        enough to recommend (see README, "Riseup proxy mode").
+        The bundled helper is a small Go launcher for sing-box. It parses the
+        profile written by ouc, generates a narrow sing-box configuration and
+        execs the pinned binary, which owns the OpenVPN endpoint, the internal
+        network stack and the SOCKS5 listener. It needs no root, no TUN device
+        and no policy routing. OUC_RISEUP_PROXY_BIN can replace it with an
+        operator-supplied helper that implements the same foreground contract.
         """
         self.stop()
         try:
@@ -3802,6 +3894,7 @@ class Riseup:
         return {"available": ok, "binary": detail if ok else "",
                 "mode": self.cfg.riseup_mode,
                 "proxy_bin": self.cfg.riseup_proxy_bin,
+                "tls_server_name": self.cfg.riseup_tls_server_name,
                 "missing": "" if ok else detail,
                 "running": bool(self.pid()), "pid": self.pid(),
                 "tun": "" if proxy else self.cfg.riseup_iface,
@@ -4484,9 +4577,9 @@ def _rotate_riseup(cfg: Config, log: Log, state: State, why: str) -> dict:
             raise RiseupError(detail)
         if os.geteuid() != 0 and cfg.riseup_mode != "proxy":
             raise RiseupError(
-                "Riseup TUN mode needs root to create a TUN device; set "
-                "OUC_RISEUP_MODE=proxy and OUC_RISEUP_PROXY_BIN for an "
-                "unprivileged userspace engine")
+                "Riseup TUN mode needs root to create a TUN device; use the "
+                "bundled userspace proxy (OUC_RISEUP_MODE=proxy) or set "
+                "OUC_RISEUP_PROXY_BIN to an equivalent helper")
         _wait_rotation_spacing(cfg, log, state)
         st = state.load()
         backend_before = (st.get("active_backend") or BACKEND_WARP)
@@ -6700,6 +6793,7 @@ def backend_report(cfg: Config, state: "State | None" = None) -> dict:
                    "bin": (cfg.riseup_proxy_bin
                            if cfg.riseup_mode == "proxy" else cfg.riseup_bin),
                    "proxy_bin": cfg.riseup_proxy_bin,
+                   "tls_server_name": cfg.riseup_tls_server_name,
                    "running": bool(riseup.pid()),
                    "pid": riseup.pid(),
                    "relay_pid": riseup.relay_pid(),
@@ -6804,8 +6898,9 @@ def cmd_doctor(args, cfg: Config, log: Log) -> int:
              if rs_active else ""))
     if cfg.backend_mode == BACKEND_RISEUP and not rs_ok:
         problems.append(
-            "OUC_BACKEND_MODE=riseup but its engine is unavailable: install "
-            "openvpn for tun mode or set OUC_RISEUP_PROXY_BIN for proxy mode")
+            "OUC_BACKEND_MODE=riseup but its engine is unavailable: build the "
+            "bundled proxy with helpers/riseup-proxy/build.sh, install openvpn "
+            "for tun mode, or set OUC_RISEUP_PROXY_BIN")
     elif rs_active and not rs_live:
         problems.append(
             "the active backend is Riseup but its engine is down: run "

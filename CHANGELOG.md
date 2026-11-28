@@ -1,5 +1,70 @@
 # CHANGELOG — opencode-unlimited
 
+## 2.7.2 — Bundled strict-TLS Riseup userspace proxy
+
+### Added
+
+* `helpers/riseup-proxy/`: a small Go launcher that turns the profile written
+  by `ouc` into a narrow sing-box configuration and `exec`s the pinned binary.
+  sing-box supplies the `openvpn-client` endpoint, the userspace network stack,
+  and the SOCKS5 inbound; the launcher only validates and maps the profile. No
+  root, no `/dev/net/tun`, no route or firewall changes.
+* `build.sh`/`Makefile` build the launcher and sing-box from pinned sources
+  (sing-box `64417bc8e802367a2fb25edaddf6dee06bbed29c`, sing-openvpn
+  `v0.1.1-0.20261125120933-28a40b4ceb1f`, `-tags with_openvpn`,
+  `CGO_ENABLED=0`), or install a tarball only when both a URL and a SHA-256 are
+  supplied.
+* `install.sh` builds the helper when a Go toolchain is present, installs a
+  prebuilt pair from `helpers/riseup-proxy/bin` when present, and otherwise
+  skips it without breaking the rest of the ladder. `--with-riseup-proxy`
+  requires it; `--without-riseup-proxy` skips it. On a host without a TUN
+  device the installer persists `OUC_RISEUP_MODE=proxy`; unprivileged
+  controllers also default to proxy.
+* `OUC_RISEUP_TLS_SERVER_NAME` overrides the gateway certificate name. The
+  generated profile carries `# ouc-tls-server-name` (derived from the gateway
+  host, e.g. `vpn02-par`), so the helper can verify the certificate instead of
+  disabling hostname checking.
+* `t108` covers the profile-to-sing-box mapping, the strict-TLS patch, the
+  build script's refusal to ship `InsecureSkipVerify: true`, the Go unit tests,
+  and the checksum-pinned prebuilt path. `t107` now also proves that the
+  post-exec sing-box PID owns the SOCKS port and that orphan cleanup recognises
+  the generated configuration.
+
+### Security
+
+* `patches/sing-openvpn-strict-tls.patch` sets `ServerName` from the profile
+  and changes `InsecureSkipVerify: true` to `false`; a profile without a TLS
+  name is rejected. Go verifies the chain, the certificate name, and the
+  validity window before sing-openvpn's additional OpenVPN checks run. There is
+  no fail-open path.
+* Live qualification on a disposable Codespace with no root and no TUN: the
+  tunnel established to `51.159.197.108:1194`, SOCKS5 returned the Riseup exit
+  `51.159.198.48` while the host's direct egress was
+  `2a09:bac1:76c0:830::2e9:a7`, DNS resolved through the pushed `10.42.0.1`,
+  and a wrong CA was rejected with `x509: certificate signed by unknown
+  authority`.
+* sing-box and sing-openvpn are GPL-3.0-or-later; `NOTICE` records the pins,
+  the source offer, and sing-box's name/association clause. The launcher is
+  named `ouc-riseup-proxy` and does not present itself as sing-box.
+* The helper still rejects `tls-crypt`, `tls-auth`, compression, and multiple
+  `remote` directives rather than approximating them.
+
+### Fixed
+
+* Riseup `pid()`, orphan cleanup, and port ownership accept the `exec`ed
+  sing-box command line (`sing-box run -c <profile>.singbox.json`) while still
+  requiring the private generated path. A stray `sing-box` cannot inherit the
+  pidfile.
+* `status`, `doctor`, `backend_report`, and `config_text` report the TLS name
+  and the built-in engine; the `proxy` mode error now names the build script.
+
+### Tests
+
+* Offline suite: see `TEST_RESULTS.md` for the exact count from the disposable
+  Codespace. `t107`: 26 tests (18 unprivileged, 8 root-only). `t108`: 19 tests.
+* The `opencode-free-pi` proxy-mode integration is re-run against this tree;
+  see `README.md` and `TEST_RESULTS.md`.
+
 ## 2.7.1 — Riseup proxy mode for hosts without root or TUN
 
 ### Added

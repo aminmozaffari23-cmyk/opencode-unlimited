@@ -9,7 +9,7 @@
 set -u
 
 BRAND="opencode-unlimited"
-VERSION="2.7.1"
+VERSION="2.7.2"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" && pwd)"
 
 PREFIX="${OUC_PREFIX:-/usr/local}"
@@ -28,6 +28,7 @@ WANT_WARP=0
 WANT_OPENCODE=0
 WANT_PSIPHON=2   # 2 = default (install if missing), 1 = explicit, 0 = never
 WANT_OPENVPN=0   # optional third rung: never install unless asked
+WANT_RISEUP_PROXY=2  # 2 = auto (build when a Go toolchain is present), 1 = require, 0 = skip
 FORCE_PORTABLE=0
 FORCE_SYSTEMD=0
 WRAP=0
@@ -47,6 +48,8 @@ for arg in "$@"; do
     --without-psiphon) WANT_PSIPHON=0 ;;
     --with-openvpn)    WANT_OPENVPN=1 ;;
     --without-openvpn) WANT_OPENVPN=0 ;;
+    --with-riseup-proxy)    WANT_RISEUP_PROXY=1 ;;
+    --without-riseup-proxy) WANT_RISEUP_PROXY=0 ;;
     --portable)        FORCE_PORTABLE=1 ;;
     --systemd)         FORCE_SYSTEMD=1 ;;
     --proxy)           FORCE_PROXY=1 ;;
@@ -68,10 +71,14 @@ usage: install.sh [options]
   --without-psiphon  do not install psiphon-tunnel-core (WARP-only install)
   --with-openvpn     install the distro's openvpn package so the Riseup TUN
                      mode is available. It is optional and never installed by
-                     default. For unprivileged hosts, export
-                     OUC_RISEUP_MODE=proxy and OUC_RISEUP_PROXY_BIN=/path/to/
-                     userspace-helper before install; no helper is bundled.
+                     default. Unprivileged hosts use the bundled userspace
+                     proxy instead; see --with-riseup-proxy.
   --without-openvpn  do not install openvpn (the default)
+  --with-riseup-proxy    require the bundled userspace Riseup proxy (sing-box
+                         with strict TLS). The default builds it when Go is
+                         available or installs a prebuilt pair from
+                         helpers/riseup-proxy/bin.
+  --without-riseup-proxy skip the bundled userspace Riseup proxy entirely.
   --portable         force no-systemd mode (daemon + pidfile)
   --systemd          force systemd mode (writes the unit even if this machine has
                      no running systemd, e.g. while building a container image)
@@ -86,6 +93,13 @@ usage: install.sh [options]
 environment:
   OUC_PSIPHON_BIN_SRC  copy psiphon-tunnel-core from this local file instead of
                        downloading it (air-gapped installs, tests)
+  OUC_RISEUP_PROXY_BIN use an operator-supplied userspace Riseup helper
+  OUC_RISEUP_PROXY_PREBUILT_URL / OUC_RISEUP_PROXY_PREBUILT_SHA256
+                       install a checksum-pinned helper tarball instead of
+                       compiling (requires both)
+  OUC_RISEUP_TLS_SERVER_NAME
+                       override the gateway certificate name written into the
+                       generated OpenVPN profile (normally derived from host)
 EOF
       exit 0 ;;
     *) die "unknown option: $arg" ;;
@@ -322,6 +336,94 @@ fi
 [ "$KILL_SWITCH" = 1 ] && ok "kill-switch available (TUN device + iptables present)" \
   || warn "continuing WITHOUT the kill-switch — manual hop still works"
 
+# ------------------------------------------------------- riseup proxy engine
+# The userspace helper is the no-root Riseup path: a small Go launcher that
+# execs sing-box built with the OpenVPN endpoint and the strict-TLS patch. It
+# is built from a pinned commit when a Go toolchain is available, or installed
+# from helpers/riseup-proxy/bin or a checksum-pinned tarball. A missing
+# toolchain is not fatal: TUN mode and the rest of the ladder keep working.
+RISEUP_PROXY_READY=0
+RISEUP_PROXY_DIR="$LIB_DIR/riseup-proxy"
+RISEUP_PROXY_ACTIVE=""
+if [ -n "${OUC_RISEUP_PROXY_BIN:-}" ]; then
+  if [ -x "$OUC_RISEUP_PROXY_BIN" ]; then
+    ok "riseup proxy: operator helper $OUC_RISEUP_PROXY_BIN"
+    RISEUP_PROXY_READY=1
+    RISEUP_PROXY_ACTIVE="$OUC_RISEUP_PROXY_BIN"
+  else
+    warn "OUC_RISEUP_PROXY_BIN=$OUC_RISEUP_PROXY_BIN is not executable"
+  fi
+elif [ "$WANT_RISEUP_PROXY" != 0 ]; then
+  mkdir -p "$RISEUP_PROXY_DIR"
+  _src_prebuilt="$SRC/helpers/riseup-proxy/bin"
+  if [ -n "${OUC_RISEUP_PROXY_PREBUILT_URL:-}" ]; then
+    say "installing the checksum-pinned Riseup userspace proxy"
+    if bash "$SRC/helpers/riseup-proxy/build.sh" \
+         --prefix "$RISEUP_PROXY_DIR" \
+         --prebuilt "$OUC_RISEUP_PROXY_PREBUILT_URL" \
+         --sha256 "${OUC_RISEUP_PROXY_PREBUILT_SHA256:-}" >/dev/null 2>&1; then
+      RISEUP_PROXY_READY=1
+      RISEUP_PROXY_ACTIVE="$RISEUP_PROXY_DIR/ouc-riseup-proxy"
+    else
+      warn "prebuilt Riseup proxy failed its checksum or did not install"
+    fi
+  elif [ -x "$_src_prebuilt/ouc-riseup-proxy" ] && [ -x "$_src_prebuilt/sing-box" ]; then
+    install -m 0755 "$_src_prebuilt/ouc-riseup-proxy" \
+      "$RISEUP_PROXY_DIR/ouc-riseup-proxy" || true
+    install -m 0755 "$_src_prebuilt/sing-box" \
+      "$RISEUP_PROXY_DIR/sing-box" || true
+    if [ -x "$RISEUP_PROXY_DIR/ouc-riseup-proxy" ] \
+       && [ -x "$RISEUP_PROXY_DIR/sing-box" ]; then
+      RISEUP_PROXY_READY=1
+      RISEUP_PROXY_ACTIVE="$RISEUP_PROXY_DIR/ouc-riseup-proxy"
+      ok "riseup proxy: installed prebuilt helper"
+    fi
+  else
+    _go_bin="${GO:-$(command -v go 2>/dev/null || true)}"
+    for _cand in /usr/local/go/bin/go "$TARGET_HOME/.local/go/bin/go" \
+                 "$TARGET_HOME/go/bin/go"; do
+      [ -n "$_go_bin" ] && break
+      [ -x "$_cand" ] && _go_bin="$_cand"
+    done
+    if [ -n "$_go_bin" ] && [ -x "$SRC/helpers/riseup-proxy/build.sh" ]; then
+      say "building the Riseup userspace proxy (sing-box, strict TLS)"
+      if OUC_RISEUP_BUILD_CACHE="${OUC_RISEUP_BUILD_CACHE:-$STATE_DIR/riseup/build-cache}" \
+         GO="$_go_bin" bash "$SRC/helpers/riseup-proxy/build.sh" \
+           --prefix "$RISEUP_PROXY_DIR" >/dev/null 2>&1; then
+        RISEUP_PROXY_READY=1
+        RISEUP_PROXY_ACTIVE="$RISEUP_PROXY_DIR/ouc-riseup-proxy"
+      else
+        warn "could not build the Riseup userspace proxy (Go, git, patch or network)"
+      fi
+    elif [ "$WANT_RISEUP_PROXY" = 1 ]; then
+      warn "no Go toolchain and no prebuilt helper; --with-riseup-proxy cannot be satisfied"
+    else
+      say "Riseup userspace proxy skipped (no Go toolchain; TUN mode still works)"
+    fi
+  fi
+  if [ "$RISEUP_PROXY_READY" = 1 ] \
+     && [ "${RISEUP_PROXY_ACTIVE##*/}" = "ouc-riseup-proxy" ]; then
+    if "$RISEUP_PROXY_ACTIVE" --check >/dev/null 2>&1; then
+      ok "riseup proxy: ready ($RISEUP_PROXY_ACTIVE)"
+    else
+      warn "riseup proxy was installed but its self-check failed"
+      RISEUP_PROXY_READY=0
+    fi
+  fi
+else
+  say "Riseup userspace proxy skipped (--without-riseup-proxy)"
+fi
+if [ "$WANT_RISEUP_PROXY" = 1 ] && [ "$RISEUP_PROXY_READY" != 1 ]; then
+  die "--with-riseup-proxy was requested but the userspace proxy is not available"
+fi
+# On a host with no usable TUN device the proxy is the only Riseup mode. Make
+# that the persisted default unless the operator chose a mode explicitly.
+if [ -z "${OUC_RISEUP_MODE:-}" ] && [ "$TUN_OK" = 0 ] \
+   && [ "$RISEUP_PROXY_READY" = 1 ]; then
+  export OUC_RISEUP_MODE=proxy
+  say "Riseup mode: proxy (no TUN device)"
+fi
+
 # ---------------------------------------------------- stop any previous install
 # An old supervisor running the old code (or an old systemd unit) would fight
 # the new one: two watchers, two rotations, confusing logs.
@@ -424,6 +526,8 @@ if os.environ.get("OUC_RISEUP_MODE"):
     cfg["riseup_mode"] = os.environ["OUC_RISEUP_MODE"].strip().lower()
 if os.environ.get("OUC_RISEUP_PROXY_BIN"):
     cfg["riseup_proxy_bin"] = os.environ["OUC_RISEUP_PROXY_BIN"]
+if os.environ.get("OUC_RISEUP_TLS_SERVER_NAME"):
+    cfg["riseup_tls_server_name"] = os.environ["OUC_RISEUP_TLS_SERVER_NAME"]
 json.dump(cfg, open(path, "w"), indent=2, sort_keys=True)
 PY
 chmod 0644 "$STATE_DIR/config.json" 2>/dev/null || true
