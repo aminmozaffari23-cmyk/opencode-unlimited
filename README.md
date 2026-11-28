@@ -10,7 +10,7 @@ automatically, verified, and without the conversation starting over.
 
 [![Version](https://img.shields.io/badge/version-2.7.1-1f6feb?style=flat-square)](CHANGELOG.md)
 [![Offline suite](https://img.shields.io/badge/offline%20suite-95%20passed%20%7C%200%20failed-2ea043?style=flat-square)](tests/run_tests.sh)
-[![Riseup suite](https://img.shields.io/badge/Riseup%20suite-22%2F22-2ea043?style=flat-square)](tests/t107_riseup_backend.py)
+[![Riseup suite](https://img.shields.io/badge/Riseup%20suite-23%2F23-2ea043?style=flat-square)](tests/t107_riseup_backend.py)
 [![Chaos](https://img.shields.io/badge/chaos-8%2F8%20recovered-2ea043?style=flat-square)](tests/chaos.sh)
 [![Backends](https://img.shields.io/badge/backends-WARP%20%2B%20Psiphon%20%2B%20Riseup-8957e5?style=flat-square)](#how-the-three-engine-ladder-works)
 [![Dependencies](https://img.shields.io/badge/dependencies-Python%203.8%2B%20stdlib%20only%20%C2%B7%20zero%20pip-0b7285?style=flat-square)](#requirements)
@@ -264,13 +264,19 @@ Instead, proxy mode delegates to a helper you supply and audit:
 ```bash
 export OUC_RISEUP_MODE=proxy
 export OUC_RISEUP_PROXY_BIN=/usr/local/bin/riseup-userspace-proxy
-ouc hop --backend riseup     # no sudo prompt; no TUN
+
+# Fully unprivileged: supervisor, bridge, and helper all run as your user.
+export OUC_DISABLE_KILL_SWITCH=1   # installing firewall rules needs root
+ouc start --portable
+ouc hop --backend riseup           # no sudo, no TUN, no host-mode OpenVPN
 ```
 
-The helper itself needs no TUN device and no root-only capability. Under the
-installed supervisor it runs as the supervisor's account (root for the systemd
-unit); a foreground unprivileged controller can start it as your user, but then
-the owner-scoped guard cannot be installed and is simply absent.
+The helper itself needs no TUN device and no root-only capability. On a normal
+system install the supervisor already runs as root and `ouc hop` delegates to
+it; the helper then runs as root, but still needs no TUN device or host-mode
+OpenVPN. In the portable deployment above nothing runs as root, so the
+owner-scoped guard is disabled explicitly and the helper must be trusted to
+keep proxied traffic inside its tunnel.
 
 `ouc` still fetches the anonymous certificate, CA, and gateway document, writes
 the profile to `$OUC_STATE_DIR/riseup/openvpn.conf`, and starts the helper in
@@ -351,9 +357,9 @@ path with no exit. Both transitions are handled and covered by `t89`, `t95`, and
 
 In Riseup proxy mode the owner-scoped dialect drops traffic from
 `OUC_TARGET_UID`, so the helper must run under a different UID from the managed
-`opencode` account. The installed supervisor starts it as root; a foreground
-unprivileged run cannot install the guard at all, so there is no owner rule to
-trip over.
+`opencode` account. The installed supervisor starts it as root; a portable
+unprivileged deployment disables the kill switch instead, so there is no owner
+rule to trip over.
 
 ## Chaos & resilience verification
 
@@ -379,7 +385,7 @@ offline tests plus one live tunnel/relay check, not a multi-gateway live soak.
 | — | A foreground `hop` outlives its caller | `ouc stop` reaps it, releases the rotation lock, and says what it stopped | `t97` |
 | — | Tunnel mode falls back to Psiphon | WARP's TUN is taken down via `mode proxy` (resolver kept), pin lifted before the probe, opencode handed the bridge, full tunnel guard re-armed on return; a failed fallback leaves WARP up | `t95` |
 | — | Riseup gateway fails or cycles | next gateway is tried; state records the gateway; a failed rotation tears down OpenVPN and the relay and restores the prior route | `t107` |
-| — | Riseup proxy mode with an operator helper | no root, no openvpn, no TUN; the helper owns the SOCKS port; no relay is spawned; the profile is userspace-shaped; status and doctor report proxy mode | `t107` |
+| — | Riseup proxy mode with an operator helper | no root, no openvpn, no TUN; a portable user-level supervisor completes the hop with no sudo; the helper owns the SOCKS port; no relay is spawned; the profile is userspace-shaped; status and doctor report proxy mode | `t107` |
 | — | Riseup relay receives a hostname target | ATYP=3 is decoded and forwarded; numeric and domain-name round-trips both work | `t107` |
 | — | Psiphon hands over to Riseup, or Riseup returns to WARP | the old fallback is stopped, the bridge is repointed, and the old tunnel does not keep its SOCKS port | `t107` |
 
@@ -551,7 +557,7 @@ JSON it writes is uploaded as a workflow artifact and copied into
 | Suite | Result |
 | --- | --- |
 | Offline suite (`tests/run_tests.sh --offline`) | **95 passed / 0 failed / 6 skipped** |
-| Riseup backend (`tests/t107_riseup_backend.py`) | **22/22 passing** as root on a disposable runner; the 14 unprivileged cases also pass without root |
+| Riseup backend (`tests/t107_riseup_backend.py`) | **23/23 passing** as root on a disposable runner; without root, the 15 unprivileged cases pass and the 8 root-only cases skip |
 | Chaos (`tests/chaos.sh`) | **8/8 scenarios recovered** |
 | `opencode-free-pi` Node suite | **90/90 passing** |
 | `opencode-free-pi` bridge tests | **9/9 passing**, including free-tier 429 rotation/retry |
@@ -591,8 +597,9 @@ throwaway certificate. With no root and no `/dev/net/tun`, the same SOCKS5
 request returned `51.159.198.48` through the userspace tunnel while the direct
 address was `4.155.74.49`. That run proved the mechanism, not production
 safety: the prototype's TLS verifier is fail-open, which is why no helper is
-shipped. Proxy mode is covered offline by `t107` with a fake helper; it has not
-been qualified against a production userspace engine because none is bundled.
+shipped. Proxy mode is covered offline by `t107` with a fake helper, including a
+portable user-level supervisor started without sudo; it has not been qualified
+against a production userspace engine because none is bundled.
 
 ### Live harness evidence
 

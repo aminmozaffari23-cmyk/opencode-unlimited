@@ -6,8 +6,9 @@ Four layers, all local:
   * the real SOCKS5 relay with device binding disabled (no TUN, no network),
   * full `ouc hop --backend riseup` rotations against a fake openvpn, a fake
     relay and the backend-aware egress probe,
-  * proxy-mode lifecycle and a full hop against a fake userspace helper (no
-    root, no TUN, no openvpn, no relay).
+  * proxy-mode lifecycle and full hops against a fake userspace helper (no
+    root, no TUN, no openvpn, no relay), including a portable user-level
+    supervisor started without sudo.
 
 The CLI layer proves the parts that cannot be unit-tested honestly: gateway
 cycling, state/route_generation updates, tunnel teardown on stop/failure, the
@@ -35,6 +36,26 @@ HELPER = ROOT / "tests" / "helpers"
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(HELPER))
 from pingpong_fixture import Fixture, free_port  # noqa: E402
+
+
+def _test_uid() -> int:
+    """The ordinary user that owns the checkout (1000 in Codespaces)."""
+    return os.stat(ROOT).st_uid or 1000
+
+
+def _drop_to_test_uid() -> None:
+    """Become the ordinary checkout owner so a root run still tests no-root.
+
+    The proxy-mode contract is that the helper needs no root. Running the CLI
+    directly as root would prove nothing, so when the suite itself is root the
+    child is demoted to the checkout owner and the fixture tree is made
+    writable first.
+    """
+    uid = _test_uid()
+    os.setgroups([])
+    os.setgid(uid)
+    os.setuid(uid)
+
 
 SPEC = importlib.util.spec_from_file_location("ouc_riseup_under_test",
                                               ROOT / "ouc.py")
@@ -130,6 +151,16 @@ class RiseupFixture(Fixture):
 
     def proxy_starts(self):
         return read_jsonl(self.root / "riseup-proxy.log")
+
+    def command_as_user(self, *args, timeout=120):
+        """Run the controller with no sudo, demoting if the suite is root."""
+        kwargs = dict(cwd=ROOT, env=dict(self.env), capture_output=True,
+                      text=True, timeout=timeout)
+        if os.geteuid() == 0:
+            subprocess.run(["chmod", "-R", "a+rwX", str(self.root)], check=True)
+            kwargs["preexec_fn"] = _drop_to_test_uid
+        return subprocess.run([sys.executable, str(ROOT / "ouc.py"), *args],
+                              **kwargs)
 
     def pidfile(self, name):
         try:
@@ -746,6 +777,54 @@ class RiseupProxyRotation(unittest.TestCase):
             self.assertEqual(stopped.returncode, 0,
                              stopped.stdout + stopped.stderr)
             self.assertTrue(wait_gone(pid))
+            self.assertFalse((f.state / "riseup" / "openvpn.pid").exists())
+
+    def test_proxy_mode_runs_without_sudo_or_a_system_supervisor(self):
+        """A portable user-level supervisor carries the whole hop with no root."""
+        helper_pid = 0
+        with RiseupFixture(extra_env={
+            "OUC_RISEUP_MODE": "proxy",
+            "OUC_RISEUP_PROXY_BIN": str(HELPER / "fake_riseup_proxy.py"),
+            "OUC_RISEUP_BIN": str(HELPER / "fake_missing_openvpn.py"),
+        }) as f:
+            try:
+                started = f.command_as_user("start", "--portable")
+                self.assertEqual(started.returncode, 0,
+                                 started.stdout + started.stderr)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    status = f.command_as_user("status", "--json")
+                    if status.returncode == 0:
+                        break
+                    time.sleep(0.25)
+                else:
+                    self.fail("portable supervisor did not become ready")
+
+                hopped = f.command_as_user("hop", "--backend", "riseup",
+                                           "--wait", "20")
+                self.assertEqual(hopped.returncode, 0,
+                                 hopped.stdout + hopped.stderr)
+                st = f.read_state()
+                self.assertEqual(st["active_backend"], "riseup")
+                self.assertEqual(st["active_socks_port"], f.riseup_port)
+                self.assertEqual(f.openvpn_starts(), [])
+                self.assertEqual(f.relay_starts(), [])
+                starts = [e for e in f.proxy_starts()
+                          if e.get("event") == "start"]
+                self.assertEqual(len(starts), 1)
+                helper_pid = int(f.read_file(
+                    f.state / "riseup" / "openvpn.pid").split()[0])
+                self.assertTrue(alive(helper_pid))
+                if os.geteuid() == 0:
+                    # The demoted child, not root, owns the helper process.
+                    self.assertEqual(
+                        os.stat(f.root / "riseup-proxy.log").st_uid,
+                        _test_uid())
+            finally:
+                stopped = f.command_as_user("stop")
+            self.assertEqual(stopped.returncode, 0,
+                             stopped.stdout + stopped.stderr)
+            self.assertTrue(wait_gone(helper_pid))
             self.assertFalse((f.state / "riseup" / "openvpn.pid").exists())
 
 

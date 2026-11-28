@@ -31,12 +31,15 @@
 
 ### Tests
 
-* `t107` adds six cases: proxy mode requires a helper and does not accept a
+* `t107` adds seven cases: proxy mode requires a helper and does not accept a
   missing `openvpn`; a helper is accepted without OpenVPN; an unknown mode
   fails closed; the userspace profile omits host-mode directives; the engine
-  starts and stops without root or TUN; and a full `ouc hop --backend riseup`
-  runs with the fake helper while starting neither OpenVPN nor the relay.
-* Offline suite: 95 passed / 0 failed / 6 skipped. `t107`: 22 tests (14 run
+  starts and stops without root or TUN; a full `ouc hop --backend riseup`
+  runs with the fake helper while starting neither OpenVPN nor the relay; and
+  a portable user-level supervisor completes the same hop with no sudo. When
+  the suite itself runs as root, that last case demotes its child to the
+  ordinary checkout UID so it still tests the unprivileged path.
+* Offline suite: 95 passed / 0 failed / 6 skipped. `t107`: 23 tests (15 run
   unprivileged, 8 root-only). A fresh disposable Codespace re-runs the root
   cases and the Node bridge checks; see `README.md` for the exact evidence.
 

@@ -6469,8 +6469,8 @@ def cmd_hop(args, cfg: Config, log: Log) -> int:
     # unprivileged path: drop a request file the root supervisor polls
     alive, pid, why = supervisor_alive(cfg)
     if not alive:
-        print("supervisor is not running — start it with: sudo ouc start",
-              file=sys.stderr)
+        print("supervisor is not running — start it with: sudo ouc start "
+              "(or, without root: ouc start --portable)", file=sys.stderr)
         return 1
     rid = uuid.uuid4().hex[:12]
     payload = {"id": rid, "ts": now(), "user": os.environ.get("USER", ""),

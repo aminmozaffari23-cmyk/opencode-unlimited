@@ -4,8 +4,9 @@
 > Riseup (third rung). Riseup **TUN mode** requires OpenVPN, root, and
 > `/dev/net/tun`. Riseup **proxy mode** delegates to an operator-supplied
 > userspace helper and needs no TUN; no helper is bundled. Tunnel mode is
-> qualified live; proxy mode is qualified offline with a fake helper and has
-> no production userspace engine to qualify. See `TEST_RESULTS.md` and the
+> qualified live; proxy mode is qualified offline with a fake helper,
+> including a portable no-sudo supervisor, and has no production userspace
+> engine to qualify. See `TEST_RESULTS.md` and the
 > live evidence in `tests/lab3/evidence/43736082698/` (18/18 core + 6/6 chaos
 > checks on a fresh root runner). Read [BEGINNER_GUIDE.md](BEGINNER_GUIDE.md)
 > for the plain-English walkthrough. The agent guardrails are not a security
@@ -98,10 +99,11 @@ Riseup proxy mode uses the same owner-scoped dialect because its userspace
 helper dials out over the host interface. The owner rule drops traffic from
 `OUC_TARGET_UID`, so the helper must run under a **different UID** from the
 managed `opencode` account; the installed supervisor runs it as root. A
-foreground unprivileged `ouc hop --backend riseup` cannot install the guard at
-all, so the helper and `opencode` share a UID there and the guard is simply
-absent. When WARP itself is in proxy mode, `ouc` disables the guard entirely
-(`Firewall.installed()` is false), as it did before this change.
+portable unprivileged deployment (`ouc start --portable`) disables the kill
+switch explicitly because installing firewall rules needs root, so the helper
+and `opencode` may share a UID and the guard is absent. When WARP itself is in
+proxy mode, `ouc` disables the guard entirely (`Firewall.installed()` is
+false), as it did before this change.
 
 When WARP recovers, the handoff reverses: the tunnel dialect is re-armed and
 the IPv6 pin is re-installed. The transition is atomic from the guard's point
@@ -141,7 +143,7 @@ the live evidence: `hosts_matches_baseline`, `iptables_matches`,
 | `ouc hop` as a user | you | nothing — it drops a request file |
 | `ouc status`, `ouc doctor` | anybody | nothing (read-only state) |
 | Riseup TUN engine (`openvpn` + `riseup-socks`) | root (under the supervisor) | TUN device, `SO_BINDTODEVICE`, relay bind |
-| Riseup userspace helper (proxy mode) | the account that starts it; root under the installed supervisor | nothing by design — no TUN, no privileged port, no firewall rule |
+| Riseup userspace helper (proxy mode) | the account that starts it: your user under `ouc start --portable`, root under the installed supervisor | nothing by design — no TUN, no privileged port, no firewall rule |
 
 **No sudoers file is installed.** The original version shipped
 `/etc/sudoers.d/opencode-unlimited` granting passwordless root for a script
@@ -154,9 +156,9 @@ the program itself lives in `/usr/local/lib/opencode-unlimited/ouc.py`
 (root-owned, `0755`, not writable by your user).
 
 Riseup proxy mode does **not** add a privileged helper. `ouc` starts the
-operator-supplied binary as the same account as the supervisor (or as the
-foreground user), with the proxy environment scrubbed and a generated profile
-under the state directory. The helper is not installed, updated, or audited by
+operator-supplied binary as the same account as the supervisor (or as your
+user under `ouc start --portable`), with the proxy environment scrubbed and a
+generated profile under the state directory. The helper is not installed, updated, or audited by
 this project, so its privilege and TLS behavior are yours to verify. No helper
 is bundled because the prototype that was tested against Riseup fails open on
 certificate verification.
