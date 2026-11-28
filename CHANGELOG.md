@@ -1,5 +1,49 @@
 # CHANGELOG — opencode-unlimited
 
+## Unreleased — Riseup third backend and rotation/bridge hardening
+
+### Added
+
+* Riseup is a third rung after WARP and Psiphon: an anonymous certificate API,
+  host-mode OpenVPN with `--route-nopull`, and a root-owned userspace SOCKS5
+  relay that binds every outbound socket to the Riseup tun device/IP. No
+  account, network namespace, or policy routing is required. `ouc hop
+  --backend riseup`, the escalation ladder, `status`, `doctor`, `stop`, and the
+  installer report the backend; OpenVPN is detected, not installed.
+* `active_socks_host` in `state.json` lets the bridge reach a non-loopback
+  SOCKS endpoint, and `route_generation` gives each verified route change an
+  epoch. The bridge drains on `(route_generation, backend, host, port)`, so a
+  mere `hops`/`current` refresh no longer cuts healthy same-port tunnels.
+
+### Fixed
+
+* A failed fallback restores the live prior backend, or WARP, instead of
+  leaving state pointed at a dead route; WARP's TUN is restored before a WARP
+  return and only torn down after a fallback has actually taken over.
+* Psiphon's `EstablishTunnelTimeoutSeconds` follows the caller's wait, and
+  tunnel cores no longer inherit OUC's own HTTP proxy (bootstrap recursion).
+* `cmd_uninstall` removes only Psiphon binaries the installer owns; an
+  operator-supplied `OUC_PSIPHON_BIN` is left alone.
+* The Riseup SOCKS5 relay decodes ATYP=3 hostnames as UTF-8. The previous
+  `decode("idna", "replace")` raised `Unsupported error handling: replace`, so
+  every hostname target failed while numeric targets passed.
+* `sandbox_scope.py` treats Psiphon as optional for `chaos.sh`, which never
+  escalates, while still requiring the shipped fake whenever a binary is set.
+* `t105` bumps `route_generation` with each state change, matching the new
+  bridge epoch contract.
+
+### Tests
+
+* `t107` covers provider-document parsing, OpenVPN config/certificate
+  validation, the real relay (including a domain-name target), gateway
+  cycling, `status`/`doctor`/`stop`, failed-rotation recovery,
+  Psiphon-to-Riseup handover, contended hops, and proxy-environment scrubbing.
+* Offline suite: 95 passed / 0 failed / 6 skipped. `chaos.sh`: 8/8 scenarios.
+  `opencode-free-pi` Node bridge tests: 9/9, including free-tier 429 rotation
+  and retry in a fresh session. Live disposable Codespace: Riseup hop from
+  `4.155.45.98` to `51.159.198.48` in 4.15s via `vpn02-par.riseup.net`,
+  measured through both the bridge and the relay.
+
 ## Unreleased — bridge telemetry and offline fault coverage
 
 * Bound bridge JSONL telemetry by size with configurable backups; create logs

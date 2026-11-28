@@ -1,0 +1,592 @@
+#!/usr/bin/env python3
+"""Offline coverage for the Riseup third backend.
+
+Three layers, all local:
+  * provider-document parsing and OpenVPN config generation (no processes),
+  * the real SOCKS5 relay with device binding disabled (no TUN, no network),
+  * full `ouc hop --backend riseup` rotations against a fake openvpn, a fake
+    relay and the backend-aware egress probe.
+
+The CLI layer proves the parts that cannot be unit-tested honestly: gateway
+cycling, state/route_generation updates, tunnel teardown on stop/failure, the
+Psiphon-to-Riseup handover, and that a rotation holds its lease under
+contention. Nothing here contacts Riseup or opens a real tunnel.
+"""
+import importlib.util
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPER = ROOT / "tests" / "helpers"
+sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(HELPER))
+from pingpong_fixture import Fixture, free_port  # noqa: E402
+
+SPEC = importlib.util.spec_from_file_location("ouc_riseup_under_test",
+                                              ROOT / "ouc.py")
+ouc = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = ouc
+SPEC.loader.exec_module(ouc)
+
+
+def write_riseup_documents(root: Path) -> dict:
+    eip = {"gateways": [
+        {"host": "vpn01.riseup.test", "ip_address": "203.0.113.11",
+         "location": "Paris", "capabilities": {"transport": [
+            {"type": "openvpn", "protocols": ["tcp"], "ports": ["80", "443"]}]}},
+        {"host": "vpn02.riseup.test", "ip_address": "203.0.113.12",
+         "location": "Amsterdam", "capabilities": {"transport": [
+            {"type": "openvpn", "protocols": ["udp", "tcp"],
+             "ports": ["1194", "53"]}]}},
+        {"host": "vpn03.riseup.test", "ip_address": "203.0.113.13",
+         "location": "Montreal", "capabilities": {"transport": [
+            {"type": "openvpn", "protocols": ["tcp"], "ports": ["443"]}]}},
+        {"host": "vpn04.riseup.test", "ip_address": "203.0.113.14",
+         "location": "Seattle", "capabilities": {"transport": [
+            {"type": "openvpn", "protocols": ["udp"], "ports": ["1194"]}]}},
+    ]}
+    (root / "riseup-eip.json").write_text(json.dumps(eip))
+    (root / "riseup-cert.pem").write_text(
+        "-----BEGIN CERTIFICATE-----\nZmFrZS1yaXNldXAtY2VydA==\n"
+        "-----END CERTIFICATE-----\n"
+        "-----BEGIN RSA PRIVATE KEY-----\nZmFrZS1yaXNldXAta2V5\n"
+        "-----END RSA PRIVATE KEY-----\n")
+    (root / "riseup-ca.crt").write_text(
+        "-----BEGIN CERTIFICATE-----\nZmFrZS1yaXNldXAtY2E=\n"
+        "-----END CERTIFICATE-----\n")
+    (root / "riseup.json").write_text(json.dumps({
+        "by_gateway": {"vpn01.riseup.test": "203.0.113.101",
+                       "vpn02.riseup.test": "203.0.113.102",
+                       "vpn03.riseup.test": "203.0.113.103",
+                       "vpn04.riseup.test": "203.0.113.104"},
+        "ips": ["203.0.113.101", "203.0.113.102", "203.0.113.103",
+                "203.0.113.104"], "index": 0}))
+    return eip
+
+
+class RiseupFixture(Fixture):
+    """The standard ping-pong sandbox with the Riseup fakes wired in."""
+
+    def __enter__(self):
+        super().__enter__()
+        self.riseup_port = free_port()
+        self.riseup_http_port = free_port()
+        write_riseup_documents(self.root)
+        self.env.update({
+            "OUC_RISEUP_BIN": str(HELPER / "fake_openvpn.py"),
+            "OUC_RISEUP_SOCKS_BIN": str(HELPER / "fake_riseup_relay.py"),
+            "FAKE_OPENVPN_LOG": str(self.root / "openvpn.log"),
+            "FAKE_RISEUP_RELAY_LOG": str(self.root / "riseup-relay.log"),
+            "FAKE_RISEUP_STATE": str(self.root / "riseup.json"),
+            "OUC_RISEUP_EIP_FILE": str(self.root / "riseup-eip.json"),
+            "OUC_RISEUP_CERT_FILE": str(self.root / "riseup-cert.pem"),
+            "OUC_RISEUP_CA_FILE": str(self.root / "riseup-ca.crt"),
+            "OUC_RISEUP_IFACE": "ouc-riseup",
+            "OUC_RISEUP_TUN_IP": "10.41.0.14",
+            "OUC_RISEUP_SKIP_TUN_CHECK": "1",
+            "OUC_RISEUP_START_WAIT": "5",
+            "OUC_RISEUP_SOCKS_HOST": "127.0.0.1",
+            "OUC_RISEUP_SOCKS_PORT": str(self.riseup_port),
+            "OUC_RISEUP_HTTP_PORT": str(self.riseup_http_port),
+            # sandbox_scope.main() also checks the install paths, not just the
+            # state paths. Keep every one of them inside the fixture root.
+            "OUC_UNIT_DIR": str(self.root / "systemd"),
+            "OUC_BIN_PATH": str(self.root / "bin" / "ouc"),
+            "OUC_LIB_DIR": str(self.root / "lib"),
+        })
+        check = subprocess.run(
+            [sys.executable, str(HELPER / "sandbox_scope.py"),
+             str(ROOT / "ouc.py"), str(self.root)],
+            env=self.env, capture_output=True, text=True)
+        if check.returncode != 0:
+            raise RuntimeError(check.stdout + check.stderr)
+        return self
+
+    def openvpn_starts(self):
+        return read_jsonl(self.root / "openvpn.log")
+
+    def relay_starts(self):
+        return read_jsonl(self.root / "riseup-relay.log")
+
+    def pidfile(self, name):
+        try:
+            return int((self.state / "riseup" / name).read_text().split()[0])
+        except (OSError, ValueError):
+            return 0
+
+
+def read_jsonl(path: Path) -> list:
+    try:
+        return [json.loads(line) for line in path.read_text().splitlines()
+                if line.strip()]
+    except OSError:
+        return []
+
+
+def alive(pid: int) -> bool:
+    if not pid:
+        return False
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return stat.rsplit(") ", 1)[1].split()[0] not in ("Z", "X")
+    except (OSError, IndexError):
+        return False
+
+
+def wait_gone(pid: int, timeout: float = 6.0) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if not alive(pid):
+            return True
+        time.sleep(0.1)
+    return not alive(pid)
+
+
+def cfg_namespace(root: Path) -> SimpleNamespace:
+    riseup_dir = root / "state" / "riseup"
+    return SimpleNamespace(
+        riseup_bin=str(HELPER / "fake_openvpn.py"),
+        riseup_dir=str(riseup_dir),
+        riseup_config=str(riseup_dir / "openvpn.conf"),
+        riseup_ca=str(riseup_dir / "ca.crt"),
+        riseup_cert=str(riseup_dir / "cert.pem"),
+        riseup_eip_cache=str(riseup_dir / "eip-service.json"),
+        riseup_pid_file=str(riseup_dir / "openvpn.pid"),
+        riseup_log=str(riseup_dir / "openvpn.log"),
+        riseup_relay_pid_file=str(riseup_dir / "relay.pid"),
+        riseup_relay_log=str(riseup_dir / "relay.log"),
+        riseup_iface="ouc-riseup",
+        riseup_socks_host="127.0.0.1",
+        riseup_socks_port=19070,
+        riseup_http_port=19071,
+        riseup_start_wait=5,
+        riseup_eip_url="https://example.invalid/eip",
+        riseup_cert_url="https://example.invalid/cert",
+        riseup_ca_url="https://example.invalid/ca",
+        riseup_eip_file=str(root / "riseup-eip.json"),
+        riseup_cert_file="",
+        riseup_ca_file="",
+        riseup_gateway="",
+        riseup_region="",
+        riseup_socks_bin="",
+        riseup_tun_ip="10.41.0.14",
+        riseup_skip_tun_check=True,
+        riseup_dns="10.41.0.1",
+        riseup_refresh=86400,
+    )
+
+
+class RiseupDocuments(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="ouc-riseup-unit.")
+        self.root = Path(self.tmp.name)
+        self.cfg = cfg_namespace(self.root)
+        self.rs = ouc.Riseup(self.cfg)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_gateway_order_and_port_preference(self):
+        self.rs._eip = write_riseup_documents(self.root)
+        gateways = self.rs.gateways()
+        self.assertEqual([g["host"] for g in gateways],
+                         ["vpn01.riseup.test", "vpn02.riseup.test",
+                          "vpn03.riseup.test", "vpn04.riseup.test"])
+        self.assertEqual(gateways[0]["port"], "443")
+        self.assertEqual(gateways[1]["port"], "1194")
+        self.assertEqual(gateways[2]["port"], "443")
+        self.assertEqual(gateways[3]["port"], "1194")
+        self.assertEqual([g["proto"] for g in gateways],
+                         ["tcp4", "tcp4", "tcp4", "udp4"])
+        self.assertEqual(gateways[0]["location"], "Paris")
+
+    def test_gateway_filters_by_host_and_region(self):
+        self.rs._eip = {"gateways": write_riseup_documents(self.root)["gateways"]}
+        self.cfg.riseup_region = "amsterdam"
+        self.assertEqual([g["host"] for g in self.rs.gateways()],
+                         ["vpn02.riseup.test"])
+        self.cfg.riseup_region = ""
+        self.cfg.riseup_gateway = "203.0.113.13"
+        self.assertEqual([g["host"] for g in self.rs.gateways()],
+                         ["vpn03.riseup.test"])
+
+    def test_config_text_is_route_nopull_and_uses_the_bundle(self):
+        gw = {"host": "vpn01.riseup.test", "ip": "203.0.113.11",
+              "port": "443", "proto": "tcp4"}
+        text = self.rs.config_text(gw)
+        for line in ("dev ouc-riseup", "dev-type tun", "proto tcp4",
+                     "remote 203.0.113.11 443", "nobind", "persist-key",
+                     "persist-tun", "remote-cert-tls server", "auth SHA512",
+                     "cipher AES-256-GCM", "data-ciphers AES-256-GCM",
+                     "tls-version-min 1.2", "route-nopull",
+                     "ping-restart 60"):
+            self.assertIn(line, text)
+        self.assertIn(f"ca {self.cfg.riseup_ca}", text)
+        self.assertIn(f"cert {self.cfg.riseup_cert}", text)
+        self.assertIn(f"key {self.cfg.riseup_cert}", text)
+
+    def test_prepare_rejects_a_non_certificate_ca(self):
+        self.cfg.riseup_ca_file = str(self.root / "bad-ca")
+        (self.root / "bad-ca").write_text("not a certificate")
+        write_riseup_documents(self.root)
+        self.cfg.riseup_cert_file = str(self.root / "riseup-cert.pem")
+        ok, detail = self.rs.prepare(allow_fetch=False)
+        self.assertFalse(ok)
+        self.assertIn("CA", detail)
+
+    def test_prepare_rejects_a_cert_without_a_private_key(self):
+        write_riseup_documents(self.root)
+        self.cfg.riseup_ca_file = str(self.root / "riseup-ca.crt")
+        cert = self.root / "cert-no-key"
+        cert.write_text("-----BEGIN CERTIFICATE-----\nZmFrZQ==\n"
+                        "-----END CERTIFICATE-----\n")
+        self.cfg.riseup_cert_file = str(cert)
+        ok, detail = self.rs.prepare(allow_fetch=False)
+        self.assertFalse(ok)
+        self.assertIn("private key", detail)
+
+    def test_prepare_writes_the_private_bundle_0600(self):
+        write_riseup_documents(self.root)
+        self.cfg.riseup_ca_file = str(self.root / "riseup-ca.crt")
+        self.cfg.riseup_cert_file = str(self.root / "riseup-cert.pem")
+        ok, detail = self.rs.prepare(allow_fetch=False)
+        self.assertTrue(ok, detail)
+        self.assertEqual(os.stat(self.cfg.riseup_cert).st_mode & 0o777, 0o600)
+        self.assertIn(b"PRIVATE KEY",
+                      Path(self.cfg.riseup_cert).read_bytes())
+
+
+class RiseupRelay(unittest.TestCase):
+    def test_socks5_relay_forwards_without_a_tun(self):
+        echo = socket.socket()
+        echo.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        echo.bind(("127.0.0.1", 0))
+        echo.listen(4)
+        echo_port = echo.getsockname()[1]
+        stop = threading.Event()
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = echo.accept()
+                except OSError:
+                    return
+                def pump(c=conn):
+                    try:
+                        while True:
+                            data = c.recv(4096)
+                            if not data:
+                                break
+                            c.sendall(data)
+                    except OSError:
+                        pass
+                    finally:
+                        c.close()
+                threading.Thread(target=pump, daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+        relay_port = free_port()
+        relay_root = Path(tempfile.mkdtemp(prefix="ouc-relay."))
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("OUC_", "FAKE_"))}
+        env.update(OUC_STATE_DIR=str(relay_root), OUC_RISEUP_TUN_IP="")
+        proc = subprocess.Popen(
+            [sys.executable, str(ROOT / "ouc.py"), "riseup-socks",
+             "--allow-unbound", "--listen", f"127.0.0.1:{relay_port}",
+             "--iface", "lo", "--tun-ip", "0.0.0.0", "--dns", "127.0.0.1"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+        try:
+            for _ in range(80):
+                try:
+                    with socket.create_connection(("127.0.0.1", relay_port),
+                                                  timeout=0.2):
+                        break
+                except OSError:
+                    time.sleep(0.05)
+            else:
+                self.fail("riseup-socks did not listen")
+            sock = socket.create_connection(("127.0.0.1", relay_port), timeout=5)
+            try:
+                sock.sendall(b"\x05\x01\x00")
+                self.assertEqual(sock.recv(2), b"\x05\x00")
+                sock.sendall(b"\x05\x01\x00\x01"
+                             + socket.inet_aton("127.0.0.1")
+                             + struct.pack("!H", echo_port))
+                reply = sock.recv(10)
+                self.assertEqual(reply[:2], b"\x05\x00", reply)
+                sock.sendall(b"through-the-relay\n")
+                self.assertEqual(sock.recv(64), b"through-the-relay\n")
+            finally:
+                sock.close()
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            stop.set()
+            echo.close()
+            shutil.rmtree(relay_root, ignore_errors=True)
+
+    def test_socks5_relay_accepts_a_domain_name_target(self):
+        """ATYP=3 must be decoded, not rejected by the idna error handler.
+
+        curl/browsers send hostnames as domain names, so a relay that only
+        works with numeric targets passes every numeric test and fails every
+        real request. The old code called bytes.decode("idna", "replace"),
+        which raises "Unsupported error handling: replace" and answered
+        SOCKS5 with a generic failure.
+        """
+        echo = socket.socket()
+        echo.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        echo.bind(("127.0.0.1", 0))
+        echo.listen(1)
+        echo_port = echo.getsockname()[1]
+
+        def serve():
+            try:
+                conn, _ = echo.accept()
+            except OSError:
+                return
+            try:
+                conn.sendall(conn.recv(64))
+            finally:
+                conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        relay_port = free_port()
+        relay_root = Path(tempfile.mkdtemp(prefix="ouc-relay."))
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("OUC_", "FAKE_"))}
+        env.update(OUC_STATE_DIR=str(relay_root), OUC_RISEUP_TUN_IP="")
+        proc = subprocess.Popen(
+            [sys.executable, str(ROOT / "ouc.py"), "riseup-socks",
+             "--allow-unbound", "--listen", f"127.0.0.1:{relay_port}",
+             "--iface", "lo", "--tun-ip", "0.0.0.0", "--dns", "127.0.0.1"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+        try:
+            for _ in range(80):
+                try:
+                    with socket.create_connection(("127.0.0.1", relay_port),
+                                                  timeout=0.2):
+                        break
+                except OSError:
+                    time.sleep(0.05)
+            else:
+                self.fail("riseup-socks did not listen")
+            sock = socket.create_connection(("127.0.0.1", relay_port), timeout=5)
+            try:
+                sock.sendall(b"\x05\x01\x00")
+                self.assertEqual(sock.recv(2), b"\x05\x00")
+                host = b"127.0.0.1"
+                sock.sendall(b"\x05\x01\x00\x03" + bytes([len(host)]) + host
+                             + struct.pack("!H", echo_port))
+                reply = sock.recv(10)
+                self.assertEqual(reply[:2], b"\x05\x00", reply)
+                sock.sendall(b"domain-name-target\n")
+                self.assertEqual(sock.recv(64), b"domain-name-target\n")
+            finally:
+                sock.close()
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            echo.close()
+            shutil.rmtree(relay_root, ignore_errors=True)
+
+
+@unittest.skipUnless(os.geteuid() == 0,
+                     "Riseup needs root to create the (fake) tunnel")
+class RiseupRotation(unittest.TestCase):
+    def test_rotation_cycles_gateways_and_updates_state(self):
+        with RiseupFixture() as f:
+            first = f.command("hop", "--backend", "riseup")
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            self.assertIn("riseup", first.stdout.lower())
+            st = f.read_state()
+            self.assertEqual(st["active_backend"], "riseup")
+            self.assertEqual(st["riseup_gateway"], "vpn01.riseup.test")
+            self.assertEqual(st["current"], "203.0.113.101")
+            self.assertEqual(st["hops"], 1)
+            self.assertEqual(st["riseup_rotations"], 1)
+            self.assertEqual(st["active_socks_port"], f.riseup_port)
+            first_generation = st["route_generation"]
+            self.assertGreaterEqual(first_generation, 1)
+
+            config = (f.state / "riseup" / "openvpn.conf").read_text()
+            self.assertIn("remote 203.0.113.11 443", config)
+            self.assertIn("route-nopull", config)
+            starts = f.openvpn_starts()
+            self.assertEqual(len([e for e in starts
+                                  if e.get("event") == "start"]), 1)
+            self.assertEqual(starts[0]["proxy_env"], {})
+            relays = [e for e in f.relay_starts()
+                      if e.get("event") == "start"]
+            self.assertEqual(len(relays), 1)
+            self.assertEqual(relays[0]["iface"], "ouc-riseup")
+            self.assertEqual(relays[0]["tun_ip"], "10.41.0.14")
+
+            status = f.command("status", "--json")
+            self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
+            data = json.loads(status.stdout)
+            self.assertEqual(data["backends"]["active"], "riseup")
+            self.assertTrue(data["backends"]["riseup"]["running"])
+            self.assertTrue(data["backends"]["riseup"]["socks_open"])
+            self.assertEqual(data["backends"]["riseup"]["gateway"],
+                             "vpn01.riseup.test")
+
+            doctor = f.command("doctor")
+            self.assertIn("riseup fallback", doctor.stdout + doctor.stderr)
+
+            second = f.command("hop", "--backend", "riseup")
+            self.assertEqual(second.returncode, 0,
+                             second.stdout + second.stderr)
+            st = f.read_state()
+            self.assertEqual(st["riseup_gateway"], "vpn02.riseup.test")
+            self.assertEqual(st["current"], "203.0.113.102")
+            self.assertEqual(st["hops"], 2)
+            self.assertEqual(st["riseup_rotations"], 2)
+            self.assertGreater(st["route_generation"], first_generation)
+            self.assertEqual(len([e for e in f.openvpn_starts()
+                                  if e.get("event") == "start"]), 2)
+            self.assertEqual(f.read_state()["riseup_gateway_index"], 2)
+
+            old = f.pidfile("openvpn.pid")
+            self.assertTrue(old)
+            # The new tunnel owns the pidfile; the old process must be gone.
+            self.assertTrue(wait_gone(int(starts[0]["pid"])))
+    def test_plain_hop_honours_the_riseup_backend_mode(self):
+        with RiseupFixture() as f:
+            result = f.command("hop", extra={"OUC_BACKEND_MODE": "riseup"})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(f.read_state()["active_backend"], "riseup")
+
+    def test_stop_kills_the_tunnel_and_the_relay(self):
+        with RiseupFixture() as f:
+            hop = f.command("hop", "--backend", "riseup")
+            self.assertEqual(hop.returncode, 0, hop.stdout + hop.stderr)
+            tunnel_pid = f.pidfile("openvpn.pid")
+            relay_pid = f.pidfile("relay.pid")
+            self.assertTrue(tunnel_pid)
+            self.assertTrue(relay_pid)
+            self.assertTrue(alive(tunnel_pid))
+            self.assertTrue(alive(relay_pid))
+            stopped = f.command("stop")
+            self.assertEqual(stopped.returncode, 0,
+                             stopped.stdout + stopped.stderr)
+            self.assertTrue(wait_gone(tunnel_pid))
+            self.assertTrue(wait_gone(relay_pid))
+            self.assertFalse((f.state / "riseup" / "openvpn.pid").exists())
+            self.assertFalse((f.state / "riseup" / "relay.pid").exists())
+
+    def test_a_failed_riseup_rotation_restores_warp_and_stops_everything(self):
+        with RiseupFixture() as f:
+            # Every gateway reports the host's own address: the leak guard must
+            # reject them all, then restore the previous route and leave no
+            # tunnel or relay behind.
+            leak = "203.0.113.101"
+            (f.root / "riseup.json").write_text(json.dumps({
+                "by_gateway": {host: leak for host in
+                               ("vpn01.riseup.test", "vpn02.riseup.test",
+                                "vpn03.riseup.test", "vpn04.riseup.test")},
+                "ips": [leak], "index": 0}))
+            result = f.command("hop", "--backend", "riseup",
+                               extra={"OUC_HOST_DIRECT_IP": leak})
+            self.assertEqual(result.returncode, 1,
+                             result.stdout + result.stderr)
+            st = f.read_state()
+            self.assertEqual(st["active_backend"], "warp")
+            self.assertIn("no working Riseup exit", st["last_error"])
+            self.assertEqual(f.pidfile("openvpn.pid"), 0)
+            self.assertEqual(f.pidfile("relay.pid"), 0)
+            starts = [e for e in f.openvpn_starts()
+                      if e.get("event") == "start"]
+            self.assertTrue(starts)
+            for entry in starts:
+                self.assertTrue(wait_gone(int(entry["pid"])), entry)
+
+    def test_psiphon_to_riseup_stops_the_old_fallback(self):
+        with RiseupFixture() as f:
+            first = f.command("hop", "--backend", "psiphon")
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            ps_pid = int((f.state / "psiphon" / "psiphon.pid").read_text())
+            self.assertTrue(alive(ps_pid))
+            second = f.command("hop", "--backend", "riseup")
+            self.assertEqual(second.returncode, 0,
+                             second.stdout + second.stderr)
+            self.assertEqual(f.read_state()["active_backend"], "riseup")
+            self.assertTrue(wait_gone(ps_pid))
+            self.assertFalse((f.state / "psiphon" / "psiphon.pid").exists())
+
+    def test_return_to_warp_stops_the_riseup_tunnel(self):
+        with RiseupFixture() as f:
+            first = f.command("hop", "--backend", "riseup")
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            tunnel_pid = f.pidfile("openvpn.pid")
+            relay_pid = f.pidfile("relay.pid")
+            self.assertTrue(tunnel_pid)
+            self.assertTrue(relay_pid)
+            returned = f.command("hop", "--backend", "warp")
+            self.assertEqual(returned.returncode, 0,
+                             returned.stdout + returned.stderr)
+            self.assertEqual(f.read_state()["active_backend"], "warp")
+            self.assertTrue(wait_gone(tunnel_pid))
+            self.assertTrue(wait_gone(relay_pid))
+            self.assertFalse((f.state / "riseup" / "openvpn.pid").exists())
+            self.assertFalse((f.state / "riseup" / "relay.pid").exists())
+
+    def test_contended_hops_hold_the_rotation_lease(self):
+        with RiseupFixture() as f:
+            from concurrent.futures import ThreadPoolExecutor
+            f.env["FAKE_RISEUP_RELAY_DELAY"] = "3.0"
+            barrier = threading.Barrier(2)
+
+            def contend(_):
+                barrier.wait(timeout=10)
+                return f.command("hop", "--backend", "riseup", timeout=60)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(contend, range(2)))
+            codes = sorted(r.returncode for r in results)
+            self.assertIn(0, codes)
+            self.assertEqual(len([e for e in f.openvpn_starts()
+                                  if e.get("event") == "start"]), 1)
+            self.assertEqual(f.read_state()["active_backend"], "riseup")
+            combined = "".join(r.stdout + r.stderr for r in results)
+            self.assertIn("rotation already in progress", combined)
+
+    def test_riseup_does_not_inherit_the_bridge_proxy(self):
+        with RiseupFixture() as f:
+            result = f.command(
+                "hop", "--backend", "riseup",
+                extra={"HTTP_PROXY": "http://127.0.0.1:9",
+                       "HTTPS_PROXY": "http://127.0.0.1:9",
+                       "http_proxy": "http://127.0.0.1:9",
+                       "https_proxy": "http://127.0.0.1:9"})
+            self.assertEqual(result.returncode, 0,
+                             result.stdout + result.stderr)
+            starts = [e for e in f.openvpn_starts()
+                      if e.get("event") == "start"]
+            self.assertTrue(starts)
+            self.assertEqual(starts[-1]["proxy_env"], {})
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

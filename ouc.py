@@ -130,6 +130,11 @@ PSIPHON_SERVER_LIST_URLS = (
 PSIPHON_REGIONS_DEFAULT = "US,DE,NL,CA,GB,FR,JP,SG,CH,AT,SE"
 BACKEND_WARP = "warp"
 BACKEND_PSIPHON = "psiphon"
+BACKEND_RISEUP = "riseup"
+BACKENDS = (BACKEND_WARP, BACKEND_PSIPHON, BACKEND_RISEUP)
+RISEUP_EIP_URL = "https://api.black.riseup.net/3/config/eip-service.json"
+RISEUP_CERT_URL = "https://api.black.riseup.net/3/cert"
+RISEUP_CA_URL = "https://black.riseup.net/ca.crt"
 PIN_BEGIN = "# BEGIN opencode-unlimited (managed) — do not edit"
 PIN_END = "# END opencode-unlimited"
 
@@ -361,7 +366,7 @@ class Config:
         # as walled. `auto` follows the ladder, the other two pin it.
         self.backend_mode = (os.environ.get("OUC_BACKEND_MODE")
                              or disk.get("backend_mode") or "auto").lower()
-        if self.backend_mode not in ("auto", "warp", "psiphon"):
+        if self.backend_mode not in ("auto", *BACKENDS):
             self.backend_mode = "auto"
         self.warp_fallback_threshold = max(1, env_int(
             "OUC_WARP_FALLBACK_THRESHOLD",
@@ -394,6 +399,62 @@ class Config:
         self.psiphon_start_wait = env_int(
             "OUC_PSIPHON_START_WAIT",
             max(20, int(disk.get("psiphon_start_wait", 45))))
+        # ---- Riseup: the third rung of the ladder -------------------------
+        # Riseup is a real OpenVPN provider (anonymous cert, no account). The
+        # tunnel is host-mode with --route-nopull; a root-owned userspace SOCKS5
+        # relay binds every outbound socket to the Riseup tun device/IP, so no
+        # policy routing or network namespace is needed. The bridge reaches that
+        # relay through active_socks_host (normally loopback).
+        self.riseup_bin = os.environ.get("OUC_RISEUP_BIN") or which(
+            "openvpn", "/usr/sbin/openvpn", "/usr/local/sbin/openvpn",
+            "/usr/bin/openvpn")
+        self.riseup_dir = os.path.join(self.state_dir, "riseup")
+        self.riseup_config = os.path.join(self.riseup_dir, "openvpn.conf")
+        self.riseup_ca = os.path.join(self.riseup_dir, "ca.crt")
+        self.riseup_cert = os.path.join(self.riseup_dir, "cert.pem")
+        self.riseup_eip_cache = os.path.join(self.riseup_dir, "eip-service.json")
+        self.riseup_pid_file = os.path.join(self.riseup_dir, "openvpn.pid")
+        self.riseup_log = os.path.join(self.riseup_dir, "openvpn.log")
+        self.riseup_relay_pid_file = os.path.join(self.riseup_dir, "relay.pid")
+        self.riseup_relay_log = os.path.join(self.riseup_dir, "relay.log")
+        self.riseup_iface = os.environ.get("OUC_RISEUP_IFACE", "ouc-riseup")
+        self.riseup_socks_host = (os.environ.get("OUC_RISEUP_SOCKS_HOST")
+                                  or disk.get("riseup_socks_host") or "127.0.0.1")
+        self.riseup_socks_port = env_int(
+            "OUC_RISEUP_SOCKS_PORT", int(disk.get("riseup_socks_port", 9070)))
+        self.riseup_http_port = env_int(
+            "OUC_RISEUP_HTTP_PORT", int(disk.get("riseup_http_port", 9071)))
+        self.riseup_start_wait = max(10, env_int(
+            "OUC_RISEUP_START_WAIT", int(disk.get("riseup_start_wait", 45))))
+        self.riseup_eip_url = (os.environ.get("OUC_RISEUP_EIP_URL")
+                               or disk.get("riseup_eip_url") or RISEUP_EIP_URL)
+        self.riseup_cert_url = (os.environ.get("OUC_RISEUP_CERT_URL")
+                                or disk.get("riseup_cert_url") or RISEUP_CERT_URL)
+        self.riseup_ca_url = (os.environ.get("OUC_RISEUP_CA_URL")
+                              or disk.get("riseup_ca_url") or RISEUP_CA_URL)
+        # Offline/air-gapped seams: use operator-supplied files instead of the
+        # provider API. A test uses them so no network is touched.
+        self.riseup_eip_file = (os.environ.get("OUC_RISEUP_EIP_FILE")
+                                or disk.get("riseup_eip_file") or "")
+        self.riseup_cert_file = (os.environ.get("OUC_RISEUP_CERT_FILE")
+                                 or disk.get("riseup_cert_file") or "")
+        self.riseup_ca_file = (os.environ.get("OUC_RISEUP_CA_FILE")
+                               or disk.get("riseup_ca_file") or "")
+        self.riseup_gateway = (os.environ.get("OUC_RISEUP_GATEWAY")
+                               or disk.get("riseup_gateway") or "")
+        self.riseup_region = (os.environ.get("OUC_RISEUP_REGION")
+                              or disk.get("riseup_region") or "")
+        self.riseup_socks_bin = (os.environ.get("OUC_RISEUP_SOCKS_BIN")
+                                 or disk.get("riseup_socks_bin") or "")
+        self.riseup_tun_ip = (os.environ.get("OUC_RISEUP_TUN_IP")
+                              or disk.get("riseup_tun_ip") or "")
+        self.riseup_skip_tun_check = env_bool(
+            "OUC_RISEUP_SKIP_TUN_CHECK",
+            bool(disk.get("riseup_skip_tun_check", False)))
+        self.riseup_dns = (os.environ.get("OUC_RISEUP_DNS")
+                           or disk.get("riseup_dns") or "10.41.0.1")
+        self.riseup_refresh = max(300, env_int(
+            "OUC_RISEUP_REFRESH", int(disk.get("riseup_refresh", 86400))))
         # ---- auto-resume: after a quota wall, wait for a working block and
         #      continue the interrupted session instead of starting over ----
         self.auto_resume = env_bool("OUC_AUTO_RESUME",
@@ -635,6 +696,18 @@ class Config:
             "psiphon_http_port": self.psiphon_http_port,
             "psiphon_regions": self.psiphon_regions,
             "psiphon_dir": self.psiphon_dir,
+            "riseup_bin": self.riseup_bin,
+            "riseup_iface": self.riseup_iface,
+            "riseup_socks_host": self.riseup_socks_host,
+            "riseup_socks_port": self.riseup_socks_port,
+            "riseup_http_port": self.riseup_http_port,
+            "riseup_dir": self.riseup_dir,
+            "riseup_gateway": self.riseup_gateway,
+            "riseup_region": self.riseup_region,
+            "riseup_eip_file": self.riseup_eip_file,
+            "riseup_cert_file": self.riseup_cert_file,
+            "riseup_ca_file": self.riseup_ca_file,
+            "riseup_start_wait": self.riseup_start_wait,
             # long-run agent (2.4.0): 0 means "no limit"
             "min_rotate_gap": self.min_rotate_gap,
             "rotate_gap_jitter": self.rotate_gap_jitter,
@@ -682,12 +755,24 @@ EMPTY_STATE = {
     # ---- backend ladder (v2.5.0): WARP primary, Psiphon fallback ----
     "active_backend": BACKEND_WARP,
     "active_socks_port": 0,
+    "active_socks_host": "127.0.0.1",
+    # Bumped only when the bridge's route really changed (a verified rotation
+    # or a backend change). hops/current alone must never drain live tunnels:
+    # an address refresh is not a route change.
+    "route_generation": 0,
     "warp_fail_streak": 0,
     "fallback_activated_at": 0,
     "psiphon_region_index": 0,
     "psiphon_cycle_visited": [],
     "psiphon_cycle_count": 0,
     "psiphon_rotations": 0,
+    "riseup_gateway": "",
+    "riseup_gateway_ip": "",
+    "riseup_gateway_port": "",
+    "riseup_gateway_index": 0,
+    "riseup_cycle_visited": [],
+    "riseup_cycle_count": 0,
+    "riseup_rotations": 0,
     "pin_lifted_for_backend": "",
 }
 
@@ -1700,6 +1785,12 @@ def run_bridge(listen: str, socks: str, log: "Log | None" = None,
 
         Caller holds route_lock.  The inode/size/mtime signature avoids a
         periodic JSON parse while detecting the atomic renames used by State.
+
+        The epoch is (route_generation, backend, host, port). A rotation bumps
+        route_generation; a mere hops/current refresh does not, because the
+        upstream did not move. Including hops here used to drain every in-flight
+        tunnel after any successful rotation even when the SOCKS port stayed the
+        same, which made opencode retry requests that were still healthy.
         """
         try:
             stat = os.stat(state_path)
@@ -1708,15 +1799,16 @@ def run_bridge(listen: str, socks: str, log: "Log | None" = None,
                 with open(state_path) as fh:
                     st = json.load(fh)
                 port = int(st.get("active_socks_port") or default_port)
-                epoch = (int(st.get("hops") or 0),
-                         st.get("active_backend") or "warp", port,
-                         st.get("current") or st.get("block") or "")
-                if log and (observed["epoch"] is None or observed["epoch"][2] != port):
-                    log(f"bridge: upstream now socks5://127.0.0.1:{port}")
+                host = str(st.get("active_socks_host") or "127.0.0.1")
+                generation = int(st.get("route_generation") or 0)
+                epoch = (generation, st.get("active_backend") or "warp",
+                         host, port)
+                if log and (observed["epoch"] is None or observed["epoch"][1:] != epoch[1:]):
+                    log(f"bridge: upstream now socks5://{host}:{port}")
                 observed.update(signature=signature, epoch=epoch)
         except (OSError, ValueError, TypeError, AttributeError):
             pass
-        return observed["epoch"] or (0, "warp", default_port, "")
+        return observed["epoch"] or (0, "warp", "127.0.0.1", default_port)
 
     def reconcile():
         """Shut down only tunnels tagged with an obsolete route."""
@@ -1771,13 +1863,13 @@ def run_bridge(listen: str, socks: str, log: "Log | None" = None,
                 # take seconds). Recheck before registration so a route change
                 # during the handshake never admits an old-route connection.
                 epoch = reconcile()
-                upstream = _socks5_connect("127.0.0.1", epoch[2],
+                upstream = _socks5_connect(epoch[2], epoch[3],
                                            host.strip("[]"), int(port))
                 with route_lock:
                     if route() != epoch:
                         raise OSError("route changed during SOCKS handshake")
                     rec = {"upstream": upstream, "epoch": epoch,
-                           "client_addr": client_addr, "socks_port": epoch[2],
+                           "client_addr": client_addr, "socks_port": epoch[3],
                            "target_host": host.strip("[]"), "drained": False,
                            "bytes_up": 0, "bytes_down": 0}
                     clients[conn] = rec
@@ -2046,6 +2138,18 @@ def probe_egress(cfg: Config, proxy_url: str = "", strict: bool = False) -> str:
             return (p.stdout or "").strip()
         except Exception:
             return ""
+    if not proxy_url and not cfg.proxy_mode:
+        # In tunnel mode a non-WARP backend carries traffic through the bridge,
+        # not the host route. Without this, `status` (and the next rotation's
+        # "old" measurement) reported the host's own address while the fallback
+        # was working, which looks like a leak and overwrites `current` with the
+        # wrong address.
+        try:
+            st = State(cfg).load()
+            if st.get("active_backend") in (BACKEND_PSIPHON, BACKEND_RISEUP):
+                proxy_url = cfg.http_proxy
+        except Exception:
+            pass
     if proxy_url:
         proxy = ["-x", proxy_url]
     else:
@@ -2090,6 +2194,7 @@ CHAIN = "OUC_LEAKGUARD"
 #           DNS, and nothing else. The daemon and the tunnel keep working.
 GUARD_TUNNEL = "tunnel"
 GUARD_PROXY = "proxy"
+GUARD_RISEUP = "riseup"
 GUARD_OFF = "off"
 
 
@@ -2158,8 +2263,20 @@ class Firewall:
             return GUARD_OFF, "owner-scoped rules need root"
         return GUARD_PROXY, ""
 
+    def _riseup_endpoint(self) -> tuple[str, str]:
+        """(ip, port) of the live OpenVPN gateway, for the guard's allow rule."""
+        ip, port = "", ""
+        if self.state is not None:
+            try:
+                st = self.state.load()
+                ip = str(st.get("riseup_gateway_ip") or "")
+                port = str(st.get("riseup_gateway_port") or "")
+            except Exception:
+                pass
+        return ip, port
+
     def _rules_v4(self, mode: str = GUARD_TUNNEL) -> list[list[str]]:
-        iface = self.cfg.tun_iface
+        iface = self.cfg.riseup_iface if mode == GUARD_RISEUP else self.cfg.tun_iface
         if mode == GUARD_PROXY:
             uid = str(self.cfg.target_uid)
             return [
@@ -2179,6 +2296,25 @@ class Firewall:
                 # the managed user reaches the internet only through the bridge
                 ["-A", CHAIN, "-m", "owner", "--uid-owner", uid, "-j", "DROP"],
             ]
+        if mode == GUARD_RISEUP:
+            gw_ip, gw_port = self._riseup_endpoint()
+            rules = [
+                ["-A", CHAIN, "-o", "lo", "-j", "ACCEPT"],
+                ["-A", CHAIN, "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"],
+                ["-A", CHAIN, "-d", "10.0.0.0/8", "-j", "ACCEPT"],
+                ["-A", CHAIN, "-d", "172.16.0.0/12", "-j", "ACCEPT"],
+                ["-A", CHAIN, "-d", "192.168.0.0/16", "-j", "ACCEPT"],
+                # the OpenVPN control channel must stay reachable on the host's
+                # own interface; the data path leaves through the Riseup tun.
+                ["-A", CHAIN, "-o", iface, "-j", "ACCEPT"],
+            ]
+            if gw_ip:
+                rule = ["-A", CHAIN, "-d", gw_ip]
+                if gw_port:
+                    rule += ["-p", "tcp", "--dport", gw_port]
+                rules.append(rule + ["-j", "ACCEPT"])
+            rules.append(["-A", CHAIN, "-j", "DROP"])
+            return rules
         return [
             ["-A", CHAIN, "-o", "lo", "-j", "ACCEPT"],
             ["-A", CHAIN, "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"],
@@ -2193,7 +2329,7 @@ class Firewall:
         ]
 
     def _rules_v6(self, mode: str = GUARD_TUNNEL) -> list[list[str]]:
-        iface = self.cfg.tun_iface
+        iface = self.cfg.riseup_iface if mode == GUARD_RISEUP else self.cfg.tun_iface
         if mode == GUARD_PROXY:
             # Psiphon is IPv4-only, so the managed user gets no IPv6 egress at
             # all; the WARP /32 stays reachable for the return trip.
@@ -2262,7 +2398,9 @@ class Firewall:
         self._record(True)
         self._record_mode(mode, "proxy-compatible: egress scoped to the account that "
                                "runs opencode" if mode == GUARD_PROXY
-                         else "tunnel: egress scoped to the WARP interface")
+                         else ("riseup: egress scoped to the Riseup interface "
+                               "and its gateway" if mode == GUARD_RISEUP
+                               else "tunnel: egress scoped to the WARP interface"))
         self.log(f"kill-switch installed (v4+v6, {mode} mode)")
         return True
 
@@ -2304,6 +2442,40 @@ class RotationError(RuntimeError):
 
 class PsiphonError(RuntimeError):
     pass
+
+
+def _scrub_proxy_env(env: dict) -> dict:
+    """Remove every proxy variable from a child's environment.
+
+    The tunnel core (and OpenVPN) must dial the provider directly. If it
+    inherits OUC's own HTTP bridge it recurses: the bridge points at the tunnel
+    that is still starting, so the tunnel can never bootstrap. Both cases and
+    the ALL_PROXY family are removed; NO_PROXY is kept because it only narrows
+    bypasses and is harmless without a proxy.
+    """
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                "http_proxy", "https_proxy", "all_proxy",
+                "FTP_PROXY", "ftp_proxy"):
+        env.pop(key, None)
+    return env
+
+
+def _route_generation(st: dict) -> int:
+    try:
+        return int(st.get("route_generation") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _next_route_generation(st: dict) -> int:
+    return _route_generation(st) + 1
+
+
+def _bridge_socks_host_for(cfg: Config, backend: str) -> str:
+    """The host the bridge must dial for a given backend."""
+    if backend == BACKEND_RISEUP:
+        return getattr(cfg, "riseup_socks_host", "") or "127.0.0.1"
+    return "127.0.0.1"
 
 
 class Psiphon:
@@ -2430,9 +2602,15 @@ class Psiphon:
             self.log(f"psiphon: ignoring unreadable config seed ({exc})", "WARN")
             return {}
 
-    def config_dict(self, region: str) -> dict:
+    def config_dict(self, region: str, wait: "float | None" = None) -> dict:
         data = self._bootstrap()
         data.update(self._seed())
+        # The wait budget is the one the caller actually gave this launch. The
+        # controller retries a cold bootstrap with a longer wait; writing the
+        # configured default here made the tunnel core give up on its own
+        # before the controller's deadline, so the longer retry could never
+        # work.
+        establish = max(5, int(wait if wait is not None else self.cfg.psiphon_start_wait))
         data.update({
             # rotation mechanics (v2.5.0)
             "EgressRegion": (region or "").upper(),
@@ -2447,13 +2625,13 @@ class Psiphon:
             "ClientPlatform": "Android",
             "TunnelWholeDevice": 1,
             "EmitDiagnosticNotices": True,
-            "EstablishTunnelTimeoutSeconds": self.cfg.psiphon_start_wait,
+            "EstablishTunnelTimeoutSeconds": establish,
             "LogFilename": self.cfg.psiphon_log,
         })
         return data
 
-    def write_config(self, region: str) -> dict:
-        data = self.config_dict(region)
+    def write_config(self, region: str, wait: "float | None" = None) -> dict:
+        data = self.config_dict(region, wait=wait)
         _own_path(self.cfg.psiphon_dir, directory=True)
         _own_path(self.cfg.psiphon_data, directory=True)
         atomic_write_json(self.cfg.psiphon_config, data, mode=0o644)
@@ -2699,14 +2877,12 @@ class Psiphon:
             return False, (f"port {self.cfg.psiphon_socks_port} is held by "
                            f"pid {owner or '?'} ({cmd[:60] or 'unknown'}); refusing "
                            f"to trust it")
-        cfg_data = self.write_config(region)
+        cfg_data = self.write_config(region, wait=wait)
         argv = [self.cfg.psiphon_bin, "-config", self.cfg.psiphon_config,
                 "-formatNotices"]
         self._connected.clear()
         self._lines = []
-        env = dict(os.environ)
-        env.pop("ALL_PROXY", None)
-        env.pop("all_proxy", None)
+        env = _scrub_proxy_env(dict(os.environ))
         try:
             mkdirp(os.path.dirname(self.cfg.psiphon_log), 0o755)
             try:
@@ -2809,6 +2985,690 @@ class Psiphon:
                 "last_lines": self._lines[-5:]}
 
 
+class RiseupError(RuntimeError):
+    pass
+
+
+def _http_fetch(url: str, *, method: str = "POST", timeout: int = 25) -> bytes:
+    """Fetch a provider document with the stdlib only (no proxy recursion).
+
+    An explicit empty ProxyHandler is load-bearing: urllib otherwise honours
+    HTTP(S)_PROXY from the environment, which during a fallback points at OUC's
+    own bridge. The certificate request would then be tunnelled through the
+    backend that is still starting, and bootstrap could never finish.
+    """
+    data = b"" if method == "POST" else None
+    req = urllib.request.Request(
+        url, data=data, method=method,
+        headers={"User-Agent": f"{BRAND}/{VERSION}",
+                 "Accept": "*/*"})
+    if method == "POST":
+        req.add_header("Content-Type", "application/json")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _riseup_ip_from_iface(iface: str) -> str:
+    """The IPv4 address OpenVPN assigned to the tun device, if any."""
+    try:
+        p = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", iface],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if p.returncode != 0:
+        return ""
+    for line in (p.stdout or "").splitlines():
+        parts = line.split()
+        for i, part in enumerate(parts):
+            if part == "inet" and i + 1 < len(parts):
+                return parts[i + 1].split("/", 1)[0]
+    return ""
+
+
+def _riseup_bind(sock, iface: str, tun_ip: str, family: int,
+                 allow_unbound: bool = False) -> None:
+    """Pin a socket to the Riseup device (and its IPv4 source when possible)."""
+    if not allow_unbound:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_BINDTODEVICE", 25),
+                            iface.encode() + b"\0")
+        except OSError as exc:
+            raise OSError(f"cannot bind to {iface}: {exc}") from exc
+    if family == socket.AF_INET and tun_ip:
+        sock.bind((tun_ip, 0))
+
+
+def _riseup_dns_a(name: str, iface: str, tun_ip: str, server: str,
+                  timeout: float = 4.0, allow_unbound: bool = False) -> list[str]:
+    """Resolve an A record through the tunnel's own resolver.
+
+    This is deliberately not `getaddrinfo`: the host resolver would send the
+    query out of the physical interface, which is a DNS leak even when the TCP
+    payload is tunnelled. The Riseup resolver lives inside the tun's connected
+    route, so a device-bound UDP socket reaches it through the VPN.
+    """
+    qid = random.randint(0, 0xFFFF)
+    q = struct.pack("!HHHHHH", qid, 0x0100, 1, 0, 0, 0)
+    for part in name.rstrip(".").split("."):
+        raw = part.encode("idna")[:63]
+        q += bytes([len(raw)]) + raw
+    q += b"\0" + struct.pack("!HH", 1, 1)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        _riseup_bind(sock, iface, tun_ip, socket.AF_INET, allow_unbound)
+        sock.settimeout(timeout)
+        sock.sendto(q, (server, 53))
+        data, _ = sock.recvfrom(4096)
+    finally:
+        sock.close()
+    if len(data) < 12 or struct.unpack("!H", data[:2])[0] != qid:
+        return []
+    ancount = struct.unpack("!H", data[6:8])[0]
+    off = 12
+    while off < len(data) and data[off]:
+        off += data[off] + 1
+    off += 5
+    out = []
+    for _ in range(ancount):
+        if off >= len(data):
+            break
+        while off < len(data) and (data[off] & 0xC0) != 0xC0 and data[off]:
+            off += data[off] + 1
+        off += 2 if off < len(data) and (data[off] & 0xC0) == 0xC0 else 1
+        if off + 10 > len(data):
+            break
+        typ, _cls, _ttl, rdlen = struct.unpack("!HHIH", data[off:off + 10])
+        off += 10
+        if typ == 1 and rdlen == 4 and off + 4 <= len(data):
+            out.append(socket.inet_ntoa(data[off:off + 4]))
+        off += rdlen
+    return out
+
+
+def _riseup_connect(host: str, port: int, iface: str, tun_ip: str,
+                    dns_server: str, log=None,
+                    allow_unbound: bool = False):
+    """Connect to a target from inside the Riseup tunnel."""
+    addresses: list[tuple] = []
+    try:
+        socket.inet_pton(socket.AF_INET, host)
+        addresses = [(socket.AF_INET, host)]
+    except OSError:
+        try:
+            socket.inet_pton(socket.AF_INET6, host)
+            addresses = [(socket.AF_INET6, host)]
+        except OSError:
+            for ip in _riseup_dns_a(host, iface, tun_ip, dns_server,
+                                    allow_unbound=allow_unbound):
+                addresses.append((socket.AF_INET, ip))
+            if not addresses:
+                # A DNS fallback is a leak, but refusing every name would make
+                # the backend unusable on networks that block the tunnel's
+                # resolver. Say so loudly; the TCP path still uses the tun.
+                if log:
+                    log("riseup: DNS through the tunnel failed for "
+                        f"{host!r}; falling back to the host resolver (DNS leak)",
+                        "WARN")
+                try:
+                    info = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+                except OSError as exc:
+                    raise OSError(f"cannot resolve {host}: {exc}") from exc
+                addresses = [(i[0], i[4][0]) for i in info]
+    last = None
+    for family, ip in addresses:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            _riseup_bind(sock, iface, tun_ip, family, allow_unbound)
+            sock.settimeout(20)
+            sock.connect((ip, port))
+            return sock
+        except OSError as exc:
+            last = exc
+            sock.close()
+    raise OSError(f"cannot connect to {host}:{port} through {iface}: {last}")
+
+
+def run_riseup_socks(listen_host: str, listen_port: int, iface: str,
+                     tun_ip: str, dns_server: str = "10.41.0.1",
+                     log=None, allow_unbound: bool = False) -> int:
+    """SOCKS5 relay whose outbound sockets are bound to the Riseup tunnel.
+
+    The bridge (and therefore opencode) only understands an HTTP proxy; the
+    Riseup tunnel is a kernel device, not a SOCKS server. This process is the
+    missing adapter. It is intentionally root-owned and detached: binding a
+    socket to a tun device needs CAP_NET_RAW, while the bridge and opencode stay
+    unprivileged.
+    """
+    if not allow_unbound and os.geteuid() != 0:
+        msg = ("riseup-socks needs root: binding outbound sockets to "
+               f"{iface} requires CAP_NET_RAW")
+        if log:
+            log(msg, "ERROR")
+        print(msg, file=sys.stderr)
+        return 1
+
+    def handle(conn):
+        upstream = None
+        try:
+            head = conn.recv(2)
+            if len(head) != 2 or head[0] != 5:
+                return
+            methods = conn.recv(head[1])
+            if b"\x00" not in methods:
+                conn.sendall(b"\x05\xff")
+                return
+            conn.sendall(b"\x05\x00")
+            req = b""
+            while len(req) < 4:
+                chunk = conn.recv(4 - len(req))
+                if not chunk:
+                    return
+                req += chunk
+            if req[0] != 5 or req[1] != 1:
+                conn.sendall(b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00")
+                return
+            atyp = req[3]
+            if atyp == 1:
+                host = socket.inet_ntoa(_recv_exact(conn, 4))
+            elif atyp == 4:
+                host = socket.inet_ntop(socket.AF_INET6, _recv_exact(conn, 16))
+            elif atyp == 3:
+                n = _recv_exact(conn, 1)[0]
+                # SOCKS5 carries an ASCII/IDNA name. Python's idna codec does
+                # not accept an error handler ("Unsupported error handling:
+                # replace"), and that exception turned every hostname request
+                # into a SOCKS failure even though numeric targets worked.
+                host = _recv_exact(conn, n).decode("utf-8", "replace")
+            else:
+                conn.sendall(b"\x05\x08\x00\x01\x00\x00\x00\x00\x00\x00")
+                return
+            port = struct.unpack("!H", _recv_exact(conn, 2))[0]
+            upstream = _riseup_connect(host, port, iface, tun_ip, dns_server,
+                                       log=log, allow_unbound=allow_unbound)
+            conn.sendall(b"\x05\x00\x00\x01" + socket.inet_aton("0.0.0.0")
+                         + b"\x00\x00")
+            down = threading.Thread(target=_pump, args=(upstream, conn),
+                                    daemon=True)
+            down.start()
+            _pump(conn, upstream)
+            down.join()
+        except Exception as exc:
+            try:
+                conn.sendall(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00")
+            except OSError:
+                pass
+            if log:
+                log(f"riseup-socks: {exc}", "WARN")
+        finally:
+            for sock in (conn, upstream):
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        srv.bind((listen_host, int(listen_port)))
+    except OSError as exc:
+        if log:
+            log(f"riseup-socks: cannot bind {listen_host}:{listen_port}: {exc}",
+                "ERROR")
+        return 1
+    srv.listen(64)
+    if log:
+        log(f"riseup-socks listening on socks5://{listen_host}:{listen_port} "
+            f"-> {iface} ({tun_ip or 'no ip'})")
+    while True:
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            continue
+        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+
+
+def _recv_exact(sock, n: int) -> bytes:
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise OSError("short read")
+        buf += chunk
+    return buf
+
+
+class Riseup:
+    """Owns the host-mode OpenVPN tunnel and its userspace SOCKS5 relay.
+
+    Riseup is the third rung: it is a real VPN provider with an anonymous
+    certificate API, so it needs no account and no provider SDK. The tunnel is
+    deliberately `--route-nopull` and host-mode; the relay binds every outbound
+    socket to the tun device. That keeps WARP's routing untouched and avoids a
+    network namespace or policy-routing rules.
+    """
+
+    def __init__(self, cfg: Config, log: "Log | None" = None):
+        self.cfg = cfg
+        self.log = log if log is not None else (lambda *a, **k: None)
+        self._eip: dict | None = None
+
+    # -- discovery -------------------------------------------------------
+    def available(self) -> tuple:
+        path = self.cfg.riseup_bin or ""
+        if not path:
+            return False, "openvpn not found (set OUC_RISEUP_BIN)"
+        if not os.path.isfile(path):
+            return False, f"openvpn binary missing: {path}"
+        if not os.access(path, os.X_OK):
+            return False, f"openvpn is not executable: {path}"
+        return True, path
+
+    def pid(self) -> int:
+        pid = read_pidfile(self.cfg.riseup_pid_file)
+        if not pid or not pid_alive(pid):
+            return 0
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                cmd = fh.read().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            return 0
+        return pid if "openvpn" in cmd.lower() else 0
+
+    def relay_pid(self) -> int:
+        pid = read_pidfile(self.cfg.riseup_relay_pid_file)
+        if not pid or not pid_alive(pid):
+            return 0
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                cmd = fh.read().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            return 0
+        return pid if ("riseup-socks" in cmd or "riseup_socks" in cmd
+                       or "riseup_relay" in cmd) else 0
+
+    def _orphan_pids(self) -> list:
+        mine = os.path.abspath(self.cfg.riseup_config)
+        found = []
+        try:
+            entries = os.listdir("/proc")
+        except OSError:
+            return found
+        for entry in entries:
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/cmdline", "rb") as fh:
+                    cmd = fh.read().replace(b"\0", b" ").decode(errors="replace")
+            except OSError:
+                continue
+            if "openvpn" in cmd.lower() and mine in cmd:
+                found.append(int(entry))
+        return found
+
+    def _relay_pids(self) -> list:
+        needle = f"{self.cfg.riseup_socks_host}:{self.cfg.riseup_socks_port}"
+        found = []
+        try:
+            entries = os.listdir("/proc")
+        except OSError:
+            return found
+        for entry in entries:
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/cmdline", "rb") as fh:
+                    cmd = fh.read().replace(b"\0", b" ").decode(errors="replace")
+            except OSError:
+                continue
+            if ("riseup-socks" in cmd or "riseup_socks" in cmd
+                    or "riseup_relay" in cmd) and needle in cmd:
+                found.append(int(entry))
+        return found
+
+    def tun_ip(self) -> str:
+        if self.cfg.riseup_tun_ip:
+            return self.cfg.riseup_tun_ip
+        return _riseup_ip_from_iface(self.cfg.riseup_iface)
+
+    def tun_ready(self) -> bool:
+        if self.cfg.riseup_skip_tun_check:
+            return bool(self.cfg.riseup_tun_ip) or tun_exists(self.cfg.riseup_iface)
+        return tun_exists(self.cfg.riseup_iface) and bool(self.tun_ip())
+
+    def connected(self) -> bool:
+        return (bool(self.pid()) and self.tun_ready()
+                and port_open(self.cfg.riseup_socks_host,
+                              self.cfg.riseup_socks_port))
+
+    # -- provider documents ---------------------------------------------
+    def _read_or_fetch(self, supplied: str, dest: str, url: str,
+                       allow_fetch: bool, private: bool = False) -> bytes:
+        if supplied:
+            with open(supplied, "rb") as fh:
+                data = fh.read()
+        elif os.path.exists(dest) and not allow_fetch:
+            with open(dest, "rb") as fh:
+                data = fh.read()
+        else:
+            data = _http_fetch(url)
+        mkdirp(os.path.dirname(dest), 0o700)
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                     0o600 if private else 0o644)
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+        return data
+
+    def prepare(self, allow_fetch: bool = True) -> tuple:
+        """Make the CA, client cert/key and gateway list available."""
+        try:
+            ca = self._read_or_fetch(self.cfg.riseup_ca_file, self.cfg.riseup_ca,
+                                     self.cfg.riseup_ca_url, allow_fetch)
+            cert = self._read_or_fetch(self.cfg.riseup_cert_file,
+                                       self.cfg.riseup_cert, self.cfg.riseup_cert_url,
+                                       allow_fetch, private=True)
+            eip_path = self.cfg.riseup_eip_file
+            if eip_path:
+                with open(eip_path, "rb") as fh:
+                    eip_raw = fh.read()
+            elif (os.path.exists(self.cfg.riseup_eip_cache)
+                  and (not allow_fetch
+                       or time.time() - os.path.getmtime(self.cfg.riseup_eip_cache)
+                       < self.cfg.riseup_refresh)):
+                with open(self.cfg.riseup_eip_cache, "rb") as fh:
+                    eip_raw = fh.read()
+            else:
+                eip_raw = _http_fetch(self.cfg.riseup_eip_url)
+            mkdirp(self.cfg.riseup_dir, 0o700)
+            with open(self.cfg.riseup_eip_cache, "wb") as fh:
+                fh.write(eip_raw)
+        except Exception as exc:
+            return False, f"Riseup configuration unavailable: {exc}"
+        if b"BEGIN CERTIFICATE" not in ca:
+            return False, "Riseup CA is not a PEM certificate"
+        if (b"PRIVATE KEY" not in cert or b"BEGIN CERTIFICATE" not in cert):
+            return False, ("Riseup client bundle must contain both a private key "
+                           "and a certificate")
+        try:
+            self._eip = json.loads(eip_raw.decode())
+        except Exception as exc:
+            return False, f"Riseup gateway list is not JSON: {exc}"
+        return True, "ready"
+
+    def gateways(self, refresh: bool = False) -> list[dict]:
+        if self._eip is None or refresh:
+            ok, _detail = self.prepare(allow_fetch=refresh)
+            if not ok:
+                return []
+        data = self._eip or {}
+        out = []
+        want = (self.cfg.riseup_gateway or "").strip().lower()
+        region = (self.cfg.riseup_region or "").strip().lower()
+        for gw in data.get("gateways") or []:
+            host = str(gw.get("host") or "")
+            ip = str(gw.get("ip_address") or "")
+            location = str(gw.get("location") or "")
+            if want and want not in (host.lower(), ip.lower(), location.lower()):
+                if not (host.lower().startswith(want) or want in host.lower()):
+                    continue
+            if region and (region not in location.lower()
+                           and region not in host.lower()):
+                continue
+            transport = None
+            for t in (gw.get("capabilities") or {}).get("transport") or []:
+                if t.get("type") == "openvpn" and "tcp" in (t.get("protocols") or []):
+                    transport = t
+                    break
+            if transport is None:
+                for t in (gw.get("capabilities") or {}).get("transport") or []:
+                    if t.get("type") == "openvpn":
+                        transport = t
+                        break
+            if transport is None:
+                continue
+            ports = [str(p) for p in (transport.get("ports") or [])]
+            if not ports:
+                continue
+            preferred = next((p for p in ("443", "80", "1194", "53") if p in ports),
+                             ports[0])
+            proto = "tcp4" if "tcp" in (transport.get("protocols") or []) else "udp4"
+            out.append({"host": host, "ip": ip or host, "port": preferred,
+                        "proto": proto, "location": location})
+        return out
+
+    def config_text(self, gw: dict) -> str:
+        remote = gw.get("ip") or gw.get("host")
+        lines = [
+            "client",
+            f"dev {self.cfg.riseup_iface}",
+            "dev-type tun",
+            f"proto {gw.get('proto') or 'tcp4'}",
+            f"remote {remote} {gw.get('port')}",
+            "nobind",
+            "persist-key",
+            "persist-tun",
+            "remote-cert-tls server",
+            "auth SHA512",
+            "cipher AES-256-GCM",
+            "data-ciphers AES-256-GCM",
+            "tls-cipher TLS-ECDHE-ECDSA-WITH-AES-256-GCM-SHA384",
+            "tls-version-min 1.2",
+            "auth-nocache",
+            "verb 3",
+            f"ca {os.path.abspath(self.cfg.riseup_ca)}",
+            f"cert {os.path.abspath(self.cfg.riseup_cert)}",
+            f"key {os.path.abspath(self.cfg.riseup_cert)}",
+            "route-nopull",
+            "ping 10",
+            "ping-restart 60",
+        ]
+        return "\n".join(lines) + "\n"
+
+    # -- lifecycle -------------------------------------------------------
+    def _write_config(self, gw: dict) -> None:
+        mkdirp(self.cfg.riseup_dir, 0o700)
+        path = self.cfg.riseup_config
+        tmp = path + ".tmp"
+        with open(tmp, "w") as fh:
+            fh.write(self.config_text(gw))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+
+    def stop_tunnel(self, timeout: float = 10.0) -> bool:
+        pid = self.pid()
+        pids = [pid] if pid else []
+        for extra in self._orphan_pids():
+            if extra not in pids:
+                pids.append(extra)
+        for p in pids:
+            try:
+                os.kill(p, signal.SIGTERM)
+            except OSError:
+                pass
+        deadline = time.monotonic() + timeout
+        while pids and time.monotonic() < deadline:
+            if not any(pid_alive(p) for p in pids):
+                break
+            time.sleep(0.2)
+        for p in pids:
+            if pid_alive(p):
+                try:
+                    os.kill(p, signal.SIGKILL)
+                except OSError:
+                    pass
+        try:
+            os.unlink(self.cfg.riseup_pid_file)
+        except OSError:
+            pass
+        if pids:
+            self.log(f"riseup: stopped openvpn pid(s) {pids}")
+        return bool(pids)
+
+    def stop_relay(self, timeout: float = 5.0) -> bool:
+        pids = []
+        pid = self.relay_pid()
+        if pid:
+            pids.append(pid)
+        for extra in self._relay_pids():
+            if extra not in pids:
+                pids.append(extra)
+        for p in pids:
+            try:
+                os.kill(p, signal.SIGTERM)
+            except OSError:
+                pass
+        deadline = time.monotonic() + timeout
+        while pids and time.monotonic() < deadline:
+            if not any(pid_alive(p) for p in pids):
+                break
+            time.sleep(0.2)
+        for p in pids:
+            if pid_alive(p):
+                try:
+                    os.kill(p, signal.SIGKILL)
+                except OSError:
+                    pass
+        try:
+            os.unlink(self.cfg.riseup_relay_pid_file)
+        except OSError:
+            pass
+        return bool(pids)
+
+    def stop(self) -> bool:
+        relay = self.stop_relay()
+        tunnel = self.stop_tunnel()
+        return relay or tunnel
+
+    def start(self, gw: dict, wait: "float | None" = None) -> tuple:
+        ok, detail = self.available()
+        if not ok:
+            return False, detail
+        if os.geteuid() != 0:
+            return False, "Riseup needs root to create a TUN device"
+        self.stop()
+        try:
+            self._write_config(gw)
+        except OSError as exc:
+            return False, f"cannot write Riseup config: {exc}"
+        mkdirp(os.path.dirname(self.cfg.riseup_log), 0o755)
+        try:
+            log_fh = open(self.cfg.riseup_log, "ab", buffering=0)
+        except OSError as exc:
+            return False, f"cannot open Riseup log: {exc}"
+        argv = [self.cfg.riseup_bin, "--config", self.cfg.riseup_config,
+                "--writepid", self.cfg.riseup_pid_file]
+        env = _scrub_proxy_env(dict(os.environ))
+        try:
+            proc = subprocess.Popen(argv, stdout=log_fh, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, env=env,
+                                    start_new_session=True, bufsize=0)
+        except OSError as exc:
+            log_fh.close()
+            return False, f"cannot start openvpn: {exc}"
+        try:
+            with open(self.cfg.riseup_pid_file, "w") as fh:
+                fh.write(str(proc.pid))
+            os.chmod(self.cfg.riseup_pid_file, 0o644)
+        except OSError:
+            pass
+        budget = float(self.cfg.riseup_start_wait if wait is None else wait)
+        deadline = time.monotonic() + budget
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                log_fh.close()
+                tail = self._log_tail()
+                return False, f"openvpn exited rc={proc.returncode} {tail}"[:300]
+            if self.tun_ready():
+                log_fh.close()
+                self.log(f"riseup: tunnel up on {gw.get('host')} "
+                         f"({gw.get('ip')}:{gw.get('port')}) iface="
+                         f"{self.cfg.riseup_iface} ip={self.tun_ip() or '?'}")
+                return True, "tunnel up"
+            time.sleep(0.5)
+        log_fh.close()
+        tail = self._log_tail()
+        self.stop_tunnel()
+        return False, f"no Riseup tunnel within {budget:.0f}s" + (
+            f": {tail[:200]}" if tail else "")
+
+    def _log_tail(self, n: int = 3) -> str:
+        try:
+            with open(self.cfg.riseup_log, "rb") as fh:
+                lines = fh.read().decode(errors="replace").splitlines()[-n:]
+            return " | ".join(lines)
+        except OSError:
+            return ""
+
+    def ensure_relay(self) -> tuple:
+        host = self.cfg.riseup_socks_host
+        port = self.cfg.riseup_socks_port
+        if port_open(host, port):
+            pid = self.relay_pid()
+            owner, cmd = port_owner(port) if host in ("127.0.0.1", "localhost") else (0, "")
+            if pid or ("riseup" in cmd and "socks" in cmd):
+                return True, "relay up"
+            return False, (f"{host}:{port} is held by pid {owner or '?'} "
+                           f"({cmd[:60] or 'unknown'}); refusing to trust it")
+        if os.geteuid() != 0:
+            return False, "riseup-socks needs root (CAP_NET_RAW)"
+        tun_ip = self.tun_ip()
+        if not tun_ip and not self.cfg.riseup_skip_tun_check:
+            return False, "Riseup tun has no IPv4 address yet"
+        mkdirp(self.cfg.riseup_dir, 0o700)
+        argv = ([self.cfg.riseup_socks_bin] if self.cfg.riseup_socks_bin
+                else [sys.executable, os.path.abspath(__file__), "riseup-socks"])
+        argv += ["--listen", f"{host}:{port}",
+                 "--iface", self.cfg.riseup_iface,
+                 "--tun-ip", tun_ip or "0.0.0.0",
+                 "--dns", self.cfg.riseup_dns]
+        env = _scrub_proxy_env(dict(os.environ))
+        try:
+            with open(self.cfg.riseup_relay_log, "ab", buffering=0) as sink:
+                proc = subprocess.Popen(argv, stdout=sink, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, env=env,
+                                        start_new_session=True)
+            with open(self.cfg.riseup_relay_pid_file, "w") as fh:
+                fh.write(str(proc.pid))
+            os.chmod(self.cfg.riseup_relay_pid_file, 0o644)
+        except OSError as exc:
+            return False, f"cannot start riseup-socks: {exc}"
+        for _ in range(40):
+            time.sleep(0.25)
+            if port_open(host, port):
+                self.log(f"riseup: SOCKS5 relay up on {host}:{port}")
+                return True, "relay up"
+            if proc.poll() is not None:
+                return False, f"riseup-socks exited rc={proc.returncode}"
+        return False, "riseup-socks did not open its port"
+
+    def status(self) -> dict:
+        ok, detail = self.available()
+        return {"available": ok, "binary": detail if ok else "",
+                "missing": "" if ok else detail,
+                "running": bool(self.pid()), "pid": self.pid(),
+                "tun": self.cfg.riseup_iface, "tun_ip": self.tun_ip(),
+                "tun_ready": self.tun_ready(),
+                "socks": f"{self.cfg.riseup_socks_host}:{self.cfg.riseup_socks_port}",
+                "socks_open": port_open(self.cfg.riseup_socks_host,
+                                        self.cfg.riseup_socks_port),
+                "relay_pid": self.relay_pid(),
+                "config": self.cfg.riseup_config,
+                "last_lines": self._log_tail(5)}
+
+
+def cmd_riseup_socks(args, cfg: Config, log: Log) -> int:
+    listen = args.listen or f"{cfg.riseup_socks_host}:{cfg.riseup_socks_port}"
+    host, _, port = listen.rpartition(":")
+    return run_riseup_socks(host or "127.0.0.1", int(port or 0),
+                            args.iface or cfg.riseup_iface,
+                            args.tun_ip or cfg.riseup_tun_ip,
+                            args.dns or cfg.riseup_dns, log=log,
+                            allow_unbound=bool(args.allow_unbound))
+
+
 def _own_path(path: str, directory: bool = False) -> None:
     """Create a state path and hand it to the installing user (v2.3.1 rules).
 
@@ -2857,23 +3717,44 @@ def choose_backend(cfg: Config, state: "State", requested: str = "",
     """Which backend should serve the next rotation.
 
     Order of authority: explicit request > OUC_BACKEND_MODE > the ladder.
-    `auto` stays on Psiphon while it is the active backend and the WARP pool is
-    still inside the blacklist TTL, then probes WARP again once the burned
-    blocks have had time to replenish.
+    The ladder is WARP -> Psiphon -> Riseup. `auto` stays on a fallback while
+    it is the active backend and its cycle/TTL is still open, then probes WARP
+    again once the burned blocks have had time to replenish.
     """
     want = (requested or "").lower()
-    if want in (BACKEND_WARP, BACKEND_PSIPHON):
+    if want in BACKENDS:
         return want
-    if cfg.backend_mode in (BACKEND_WARP, BACKEND_PSIPHON):
+    if cfg.backend_mode in BACKENDS:
         return cfg.backend_mode
     st = state.load() if hasattr(state, "load") else dict(state or {})
     active = st.get("active_backend") or BACKEND_WARP
+    if active == BACKEND_RISEUP:
+        riseup = Riseup(cfg, log)
+        ok, _why = riseup.available()
+        if not ok:
+            return BACKEND_WARP
+        since = int(st.get("fallback_activated_at") or 0)
+        aged_out = not since or (now() - since) >= cfg.blacklist_ttl
+        gateways = riseup.gateways(refresh=False)
+        visited = st.get("riseup_cycle_visited")
+        visited = set(visited) if isinstance(visited, list) else set()
+        done = bool(gateways) and all(g["host"] in visited for g in gateways)
+        if aged_out or done:
+            if log:
+                log("backend: the Riseup cycle/TTL is complete — probing WARP "
+                    "again" if done else
+                    "backend: the WARP blacklist window has elapsed — probing "
+                    "WARP again before using Riseup")
+            return BACKEND_WARP
+        return BACKEND_RISEUP
     if active != BACKEND_PSIPHON:
         return BACKEND_WARP
     psiphon = Psiphon(cfg, log)
     ok, why = psiphon.available()
     if not ok:
-        return BACKEND_WARP
+        riseup = Riseup(cfg, log)
+        r_ok, _r_why = riseup.available()
+        return BACKEND_RISEUP if r_ok else BACKEND_WARP
     since = int(st.get("fallback_activated_at") or 0)
     aged_out = not since or (now() - since) >= cfg.blacklist_ttl
     regions = set(cfg.psiphon_regions or [])
@@ -2893,6 +3774,8 @@ def _bridge_socks_for(cfg: Config, backend: str) -> int:
     """The SOCKS port the bridge must use for a given backend."""
     if backend == BACKEND_PSIPHON:
         return cfg.psiphon_socks_port
+    if backend == BACKEND_RISEUP:
+        return cfg.riseup_socks_port
     return cfg.proxy_socks_port
 
 
@@ -2949,7 +3832,7 @@ def _clear_warp_tun_for_psiphon(cfg: Config, state: "State", log: Log,
         return True
     try:
         W = warp or Warp(cfg, log)
-        if not W.connected():
+        if not W.connected() and not tun_exists(cfg.tun_iface):
             state.update(warp_tun_down_for_fallback=True)
             return True
         # `mode proxy` instead of `disconnect`: it removes WARP's TUN device —
@@ -2958,11 +3841,20 @@ def _clear_warp_tun_for_psiphon(cfg: Config, state: "State", log: Log,
         # the resolver with it and every name lookup inside the fallback failed
         # (EAI_AGAIN for opencode.ai on a real runner), so the tunnel was fine
         # and nothing could be reached through it.
-        W._run("mode", "proxy", timeout=15)
+        rc, out = W._run("mode", "proxy", timeout=15)
         for _ in range(10):          # let the kernel drop the interface
             if not tun_exists(cfg.tun_iface):
                 break
             time.sleep(0.5)
+        if tun_exists(cfg.tun_iface):
+            # `warp-cli` can report success while the interface is still up
+            # (or another WARP instance owns it). Marking it down anyway made
+            # the fallback probe measure WARP's route and the return leg think
+            # it had already restored a tunnel that never left.
+            log(f"tunnel: WARP's TUN ({cfg.tun_iface}) is still present after "
+                f"mode proxy (rc={rc}: {out[:120]!r}) — refusing to call it down",
+                "WARN")
+            return False
         state.update(warp_mode_saved_for_fallback=True)
     except Exception as exc:
         log(f"tunnel: could not take WARP down for the fallback ({exc})", "WARN")
@@ -2995,12 +3887,21 @@ def _restore_warp_tun(cfg: Config, state: "State", log: Log,
         W = warp or Warp(cfg, log)
         if state.load().get("warp_mode_saved_for_fallback"):
             W.mode_warp()          # back to TUN mode, this deployment's shape
-            state.update(warp_mode_saved_for_fallback=False)
         W.connect()
+        connected = False
         for _ in range(max(4, int(cfg.connect_wait / 2))):
             if W.connected():
+                connected = True
                 break
             time.sleep(2)
+        if not connected:
+            # Do not clear the flag or re-arm the guard on an unproven tunnel:
+            # that is how a return leg ends with a tunnel-dialect guard and no
+            # tunnel, i.e. a host with no internet at all.
+            log("tunnel: WARP did not come back up — leaving the guard lifted "
+                "and the fallback route in place", "WARN")
+            return
+        state.update(warp_mode_saved_for_fallback=False)
         if cfg.kill_switch:
             fw = Firewall(cfg, log, state)
             if fw.mode() != GUARD_TUNNEL or not fw.installed():
@@ -3030,9 +3931,12 @@ def _activate_backend(cfg: Config, state: "State", log: Log, backend: str,
     host's own address") and the escalation could never succeed. A fallback
     that only changes the port the bridge points at is not a fallback.
     """
-    port = _bridge_socks_for(cfg, backend)
     st = state.load()
-    fields = {"active_backend": backend, "active_socks_port": port}
+    port = _bridge_socks_for(cfg, backend)
+    host = _bridge_socks_host_for(cfg, backend)
+    fields = {"active_backend": backend, "active_socks_port": port,
+              "active_socks_host": host,
+              "route_generation": _next_route_generation(st)}
     if backend == BACKEND_PSIPHON:
         # The normal path has already done this before probing (it has to: with
         # WARP's TUN up every exit measures the host's own address). This is the
@@ -3055,21 +3959,43 @@ def _activate_backend(cfg: Config, state: "State", log: Log, backend: str,
                         "IPv4, so the pin would break the fallback path", "WARN")
             except Exception as exc:
                 log(f"pin: could not lift the pin for Psiphon ({exc})", "WARN")
+    elif backend == BACKEND_RISEUP:
+        if not int(st.get("fallback_activated_at") or 0):
+            fields["fallback_activated_at"] = now()
+        # The verified Riseup exit is IPv4; the IPv6 pin points at WARP.
+        if cfg.pin and pinner is not None:
+            try:
+                if pinner.status().get("installed"):
+                    pinner.remove()
+                    fields["pin_lifted_for_backend"] = BACKEND_RISEUP
+                    log("pin: lifted the IPv6 pin — the Riseup exit is IPv4",
+                        "WARN")
+            except Exception as exc:
+                log(f"pin: could not lift the pin for Riseup ({exc})", "WARN")
     elif backend == BACKEND_WARP:
-        fields.update({"fallback_activated_at": 0, "warp_fail_streak": 0,
-                       "psiphon_cycle_visited": [], "psiphon_cycle_count": 0,
-                       "warp_tun_down_for_fallback": False})
         if not cfg.proxy_mode and st.get("warp_tun_down_for_fallback"):
             try:
                 W = warp or Warp(cfg, log)
                 W.connect()
+                connected = False
                 for _ in range(max(4, int(cfg.connect_wait / 2))):
                     if W.connected():
+                        connected = True
                         break
                     time.sleep(2)
+                if not connected:
+                    log("tunnel: WARP is not connected — refusing to point the "
+                        "route at it", "WARN")
+                    return
+                fields["warp_tun_down_for_fallback"] = False
+                fields["warp_mode_saved_for_fallback"] = False
                 log("tunnel: brought WARP back up for the WARP backend")
             except Exception as exc:
                 log(f"tunnel: could not bring WARP back up ({exc})", "WARN")
+                return
+        fields.update({"fallback_activated_at": 0, "warp_fail_streak": 0,
+                       "psiphon_cycle_visited": [], "psiphon_cycle_count": 0,
+                       "riseup_cycle_visited": [], "riseup_cycle_count": 0})
         if cfg.pin and not cfg.proxy_mode and st.get("pin_lifted_for_backend"):
             try:
                 if pinner is not None:
@@ -3079,6 +4005,10 @@ def _activate_backend(cfg: Config, state: "State", log: Log, backend: str,
             except Exception:
                 pass
     state.update(**fields)
+    if cfg.proxy_mode or backend in (BACKEND_PSIPHON, BACKEND_RISEUP):
+        # A non-WARP backend is only reachable through the bridge, and proxy
+        # mode always needs it. Tunnel-mode WARP does not.
+        Bridge(cfg, log).ensure(needed=True)
 
 
 def _rotate_psiphon(cfg: Config, log: Log, state: State, why: str,
@@ -3088,6 +4018,7 @@ def _rotate_psiphon(cfg: Config, log: Log, state: State, why: str,
     result: dict = {"ok": False, "old": "", "new": "", "duration": 0.0, "why": why,
                     "error": "", "degraded": False, "how": "", "verified": False,
                     "attempts": [], "backend": BACKEND_PSIPHON, "region": ""}
+    backend_before = ""
     psiphon = Psiphon(cfg, log)
     lock = StateLock(cfg.rotation_lock, blocking=False, fix_mode=False)
     try:
@@ -3102,6 +4033,11 @@ def _rotate_psiphon(cfg: Config, log: Log, state: State, why: str,
             raise PsiphonError(detail)
         _wait_rotation_spacing(cfg, log, state)
         st = state.load()
+        # Capture the real previous backend *before* any tentative route write.
+        # The old code read it after setting active_backend=psiphon, so the
+        # recorded value was always psiphon and a failed escalation could
+        # "restore" the dead tunnel it had just stopped.
+        backend_before = (st.get("active_backend") or BACKEND_WARP)
         old = (probe_egress(cfg) or "").strip()
         result["old"] = old
         old_block = norm_block(old)
@@ -3152,8 +4088,9 @@ def _rotate_psiphon(cfg: Config, log: Log, state: State, why: str,
             result["region"] = candidate_region
             # The bridge must follow the backend before the probe means anything.
             state.update(active_backend=BACKEND_PSIPHON,
+                         active_socks_host="127.0.0.1",
                          active_socks_port=cfg.psiphon_socks_port)
-            Bridge(cfg, log).ensure()
+            Bridge(cfg, log).ensure(needed=True)
             cand = ""
             # Through the bridge, because that is the path we are proposing to
             # hand traffic to. A direct probe here measures the host and calls
@@ -3260,7 +4197,11 @@ def _rotate_psiphon(cfg: Config, log: Log, state: State, why: str,
             hops=int(st.get("hops", 0)) + 1, last_hop=now(),
             pending_wall=False, pending_since=0, last_error="", degraded=False,
             active_backend=BACKEND_PSIPHON,
+            active_socks_host="127.0.0.1",
             active_socks_port=cfg.psiphon_socks_port,
+            route_generation=_next_route_generation(st),
+            backend_before_fallback=(backend_before
+                                     if backend_before != BACKEND_PSIPHON else ""),
             fallback_activated_at=int(st.get("fallback_activated_at") or 0) or now(),
             psiphon_region_index=next_index,
             psiphon_rotations=int(st.get("psiphon_rotations") or 0) + 1,
@@ -3274,13 +4215,14 @@ def _rotate_psiphon(cfg: Config, log: Log, state: State, why: str,
                     pinner.remove()
             except Exception:
                 pass
-        try:
-            prev = (state.load().get("active_backend") or BACKEND_WARP)
-            if prev != BACKEND_PSIPHON:
-                state.update(backend_before_fallback=prev)
-        except Exception:
-            pass
         _activate_backend(cfg, state, log, BACKEND_PSIPHON)
+        if backend_before == BACKEND_RISEUP:
+            # The fallback we left is no longer the route; do not keep a
+            # second tunnel holding its SOCKS port.
+            try:
+                Riseup(cfg, log).stop()
+            except Exception:
+                pass
         if cfg.kill_switch and not cfg.proxy_mode:
             fw = Firewall(cfg, log, state)
             if fw.install(GUARD_PROXY):
@@ -3334,13 +4276,251 @@ def _rotate_psiphon(cfg: Config, log: Log, state: State, why: str,
                 pass
             try:
                 st = state.load()
-                previous = (st.get("backend_before_fallback") or BACKEND_WARP)
+                previous = (backend_before
+                            or st.get("backend_before_fallback")
+                            or BACKEND_WARP)
+                if previous == BACKEND_PSIPHON:
+                    # We just stopped the Psiphon tunnel. Pointing state back at
+                    # its now-dead SOCKS port is not a restoration.
+                    previous = BACKEND_WARP
+                if previous == BACKEND_RISEUP:
+                    try:
+                        if not Riseup(cfg, log).connected():
+                            previous = BACKEND_WARP
+                    except Exception:
+                        previous = BACKEND_WARP
                 state.update(active_backend=previous,
+                             active_socks_host=_bridge_socks_host_for(cfg, previous),
                              active_socks_port=_bridge_socks_for(cfg, previous),
+                             route_generation=_next_route_generation(st),
                              backend_after_failed_fallback=previous,
                              last_error=result["error"], last_rotation=result)
+                if cfg.proxy_mode or previous != BACKEND_WARP:
+                    Bridge(cfg, log).ensure(needed=True)
             except Exception:
                 pass
+        try:
+            lock.__exit__(None, None, None)
+        except Exception:
+            pass
+    return result
+
+
+def _rotate_riseup(cfg: Config, log: Log, state: State, why: str) -> dict:
+    """Rotate the third backend and prove the exit with a real request."""
+    t0 = time.monotonic()
+    result: dict = {"ok": False, "old": "", "new": "", "duration": 0.0,
+                    "why": why, "error": "", "degraded": False, "how": "",
+                    "verified": False, "attempts": [], "backend": BACKEND_RISEUP,
+                    "gateway": "", "location": ""}
+    backend_before = ""
+    riseup = Riseup(cfg, log)
+    lock = StateLock(cfg.rotation_lock, blocking=False, fix_mode=False)
+    try:
+        lock.__enter__()
+    except (BlockingIOError, StateLockError) as exc:
+        result["error"] = ("rotation already in progress"
+                           if isinstance(exc, BlockingIOError) else str(exc))
+        return result
+    try:
+        ok, detail = riseup.available()
+        if not ok:
+            raise RiseupError(detail)
+        if os.geteuid() != 0:
+            raise RiseupError("Riseup needs root to create a TUN device")
+        _wait_rotation_spacing(cfg, log, state)
+        st = state.load()
+        backend_before = (st.get("active_backend") or BACKEND_WARP)
+        ok, detail = riseup.prepare(allow_fetch=True)
+        if not ok:
+            raise RiseupError(detail)
+        gateways = riseup.gateways()
+        if not gateways:
+            raise RiseupError("Riseup returned no usable OpenVPN gateway")
+        old = (probe_egress(cfg) or "").strip()
+        result["old"] = old
+        old_block = norm_block(old)
+        spent = _spent_blocks(cfg, state)
+        direct = host_direct_ip(cfg)
+        direct_block = norm_block(direct)
+        index = int(st.get("riseup_gateway_index") or 0) % len(gateways)
+        order = [gateways[(index + i) % len(gateways)]
+                 for i in range(len(gateways))]
+        visited = st.get("riseup_cycle_visited")
+        visited = set(visited) if isinstance(visited, list) else set()
+        seen: list[str] = []
+        via = f"http://127.0.0.1:{cfg.proxy_http_port}"
+        for gw in order:
+            if gw["host"] in seen:
+                continue
+            seen.append(gw["host"])
+            entry = {"how": f"riseup@{gw.get('location') or gw['host']}",
+                     "block": "", "accepted": False, "gateway": gw["host"],
+                     "ip": gw.get("ip", ""), "port": gw.get("port", "")}
+            result["attempts"].append(entry)
+            ok, detail = riseup.start(gw)
+            if not ok:
+                entry["reason"] = detail
+                log(f"riseup {gw['host']}: {detail}", "WARN")
+                continue
+            ok, detail = riseup.ensure_relay()
+            if not ok:
+                entry["reason"] = detail
+                log(f"riseup {gw['host']}: {detail}", "WARN")
+                riseup.stop()
+                continue
+            result["gateway"] = gw["host"]
+            result["location"] = gw.get("location", "")
+            state.update(active_backend=BACKEND_RISEUP,
+                         active_socks_host=cfg.riseup_socks_host,
+                         active_socks_port=cfg.riseup_socks_port,
+                         riseup_gateway=gw["host"],
+                         riseup_gateway_ip=gw.get("ip", ""),
+                         riseup_gateway_port=gw.get("port", ""))
+            Bridge(cfg, log).ensure(needed=True)
+            cand = ""
+            for _ in range(20):
+                cand = (probe_egress(cfg, proxy_url=via, strict=True) or "").strip()
+                if cand:
+                    break
+                time.sleep(0.5)
+            entry["block"] = norm_block(cand)
+            if not cand:
+                entry["reason"] = "no egress through the Riseup tunnel"
+                log("riseup: tunnel up but no egress through the bridge", "WARN")
+                continue
+            if direct and (cand == direct or entry["block"] == direct_block):
+                entry["reason"] = "egress equals the host's own address"
+                log("riseup: LEAK — the probe returned the host's own address; "
+                    "refusing to count this as a rotation", "SECURITY")
+                continue
+            if not entry["block"]:
+                entry["reason"] = "Riseup egress is not a usable address"
+                continue
+            if entry["block"] == old_block:
+                entry["reason"] = "same block"
+                log(f"riseup: still on {entry['block']} — asking again", "WARN")
+                continue
+            if entry["block"] in spent:
+                entry["reason"] = "already exhausted"
+                log(f"riseup: {entry['block']} is in our spent list — trying "
+                    "another gateway", "WARN")
+                continue
+            v = verify_request(cfg, log)
+            entry["verify"] = v
+            if v.get("walled"):
+                entry["reason"] = "verification hit the quota wall"
+                log(f"riseup: {entry['block']} did not restore the quota "
+                    f"({v.get('detail')}) — trying another gateway", "WARN")
+                continue
+            if v.get("ok"):
+                result["verified"] = True
+            elif v.get("ran"):
+                entry["reason"] = f"could not be confirmed: {v.get('detail')}"
+                result["failure_class"] = v.get("failure_class") or "unknown"
+                raise RiseupError(entry["reason"])
+            entry["accepted"] = True
+            result.update(new=cand, how=entry["how"], ok=True)
+            break
+
+        if not result["ok"]:
+            tried = ", ".join(f"{a['how']}={a['block'] or '-'} "
+                              f"({a.get('reason', '')})"
+                              for a in result["attempts"]) or "nothing"
+            raise RiseupError(f"no working Riseup exit right now [{tried}]")
+
+        st = state.load()
+        blacklist, ts_map = blacklist_state(cfg, state, old_block)
+        accepted = result.get("gateway") or ""
+        try:
+            next_index = ([g["host"] for g in gateways].index(accepted) + 1) \
+                % len(gateways)
+        except ValueError:
+            next_index = (index + 1) % len(gateways)
+        visited.update(g["host"] for g in gateways if g["host"] in seen)
+        result["duration"] = round(time.monotonic() - t0, 2)
+        state.update(
+            blacklist=blacklist, blacklist_ts=ts_map, current=result["new"],
+            hops=int(st.get("hops", 0)) + 1, last_hop=now(),
+            pending_wall=False, pending_since=0, last_error="", degraded=False,
+            active_backend=BACKEND_RISEUP,
+            active_socks_host=cfg.riseup_socks_host,
+            active_socks_port=cfg.riseup_socks_port,
+            route_generation=_next_route_generation(st),
+            backend_before_fallback=(backend_before
+                                     if backend_before != BACKEND_RISEUP else ""),
+            fallback_activated_at=int(st.get("fallback_activated_at") or 0) or now(),
+            riseup_gateway=result.get("gateway", ""),
+            riseup_gateway_ip=next((g["ip"] for g in gateways
+                                    if g["host"] == accepted), ""),
+            riseup_gateway_port=next((g["port"] for g in gateways
+                                      if g["host"] == accepted), ""),
+            riseup_gateway_index=next_index,
+            riseup_cycle_visited=[g["host"] for g in gateways
+                                  if g["host"] in visited],
+            riseup_rotations=int(st.get("riseup_rotations") or 0) + 1,
+            pin_lifted_for_backend=(BACKEND_RISEUP if cfg.pin else
+                                    st.get("pin_lifted_for_backend", "")),
+            last_rotation=result)
+        _activate_backend(cfg, state, log, BACKEND_RISEUP)
+        if backend_before == BACKEND_PSIPHON:
+            # The fallback we left is no longer the route; do not keep a
+            # second tunnel holding its SOCKS port.
+            try:
+                Psiphon(cfg, log).stop()
+            except Exception:
+                pass
+        if cfg.kill_switch and not cfg.proxy_mode:
+            fw = Firewall(cfg, log, state)
+            if fw.install(GUARD_RISEUP):
+                log("kill-switch armed for Riseup: egress is scoped to the "
+                    "Riseup interface and its gateway")
+            else:
+                log("kill-switch stayed off for the Riseup backend — the real "
+                    "IP may be visible", "SECURITY")
+        log(f"rotation done in {result['duration']}s via {result['how']} "
+            f"(Riseup): {old_block or '?'} -> {norm_block(result['new'])}"
+            + ("" if not result["verified"] else " (verified with a real request)"))
+        return result
+    except (RiseupError, RotationError) as exc:
+        result["error"] = str(exc)
+    except Exception as exc:
+        result["error"] = f"unexpected: {exc}"
+        try:
+            log(f"riseup rotation raised {type(exc).__name__}: {exc}\n"
+                + traceback.format_exc(), "ERROR")
+        except Exception:
+            pass
+    finally:
+        result["duration"] = round(time.monotonic() - t0, 2)
+        if not result["ok"]:
+            try:
+                riseup.stop()
+            except Exception:
+                pass
+            try:
+                st = state.load()
+                previous = (backend_before
+                            or st.get("backend_before_fallback")
+                            or BACKEND_WARP)
+                if previous == BACKEND_RISEUP:
+                    previous = BACKEND_WARP
+                if previous == BACKEND_PSIPHON:
+                    ps = Psiphon(cfg, log)
+                    if not (ps.pid() and ps.socks_open()):
+                        previous = BACKEND_WARP
+                state.update(active_backend=previous,
+                             active_socks_host=_bridge_socks_host_for(cfg, previous),
+                             active_socks_port=_bridge_socks_for(cfg, previous),
+                             route_generation=_next_route_generation(st),
+                             backend_after_failed_fallback=previous,
+                             last_error=result["error"], last_rotation=result)
+                if cfg.proxy_mode or previous != BACKEND_WARP:
+                    Bridge(cfg, log).ensure(needed=True)
+            except Exception:
+                pass
+            log(f"riseup rotation FAILED after {result['duration']}s: "
+                f"{result['error']}", "ERROR")
         try:
             lock.__exit__(None, None, None)
         except Exception:
@@ -3569,7 +4749,13 @@ def _rotate_warp(cfg: Config, log: Log, state: State, why: str) -> dict:
             pass
         if cfg.proxy_mode:
             warp.mode_warp()               # proxy mode must be the active one
-            Bridge(cfg, log).ensure()      # a rotation is invisible without it
+            if not warp.connected():
+                warp.connect()
+                for _ in range(max(4, int(cfg.connect_wait / 2))):
+                    if warp.connected():
+                        break
+                    time.sleep(2)
+            Bridge(cfg, log).ensure(needed=True)  # a rotation is invisible without it
         old = probe_egress(cfg)
         old64 = norm64(old)
         result["old"] = old
@@ -3664,7 +4850,10 @@ def _rotate_warp(cfg: Config, log: Log, state: State, why: str) -> dict:
                      last_block_reused=False,
                      current=result["new"], hops=int(st.get("hops", 0)) + 1,
                      last_hop=now(), pending_wall=False, pending_since=0,
-                     last_error="", degraded=False, last_rotation=result)
+                     last_error="", degraded=False,
+                     active_socks_host="127.0.0.1",
+                     route_generation=_next_route_generation(st),
+                     last_rotation=result)
         if cfg.kill_switch and not cfg.proxy_mode:
             if fw.install(GUARD_TUNNEL):
                 log("kill-switch re-installed")
@@ -3749,12 +4938,49 @@ def _rotate_locked(cfg: Config, log: Log, state: State, why: str = "",
     `backend` forces one side of the ladder for a single call.
     """
     forced = (backend or "").lower()
-    if forced not in ("", BACKEND_WARP, BACKEND_PSIPHON):
+    if forced not in ("", *BACKENDS):
         log(f"ignoring unknown backend {backend!r}", "WARN")
         forced = ""
     st = state.load()
     target = choose_backend(cfg, state, forced, log)
     pinner = Pinner(cfg, log, state)
+
+    if target == BACKEND_RISEUP:
+        # Riseup, like Psiphon, needs WARP's TUN out of the way: otherwise the
+        # OpenVPN control connection and the relay's own dial-outs leave via
+        # WARP and the measured exit is WARP's, not the gateway's.
+        _clear_warp_tun_for_psiphon(cfg, state, log)
+        result = _rotate_riseup(cfg, log, state, why or "rotation")
+        if result.get("ok"):
+            return result
+        _restore_warp_tun(cfg, state, log,
+                          why="the Riseup attempt did not take")
+        if forced == BACKEND_RISEUP or cfg.backend_mode == BACKEND_RISEUP:
+            return result
+        # A failed third rung is not the end of the ladder: try Psiphon, then
+        # WARP, while the operator has not pinned Riseup.
+        psiphon = Psiphon(cfg, log)
+        ps_ok, _ps_why = psiphon.available()
+        if ps_ok:
+            log("backend: Riseup could not produce a working exit - trying "
+                "Psiphon", "WARN")
+            recovered = _rotate_psiphon(cfg, log, state, why or "rotation")
+            if recovered.get("ok"):
+                return recovered
+            _restore_warp_tun(cfg, state, log,
+                              why="the Psiphon recovery did not take")
+        if cfg.backend_mode != BACKEND_PSIPHON:
+            log("backend: trying WARP after the failed fallbacks", "WARN")
+            st = state.load()
+            state.update(active_backend=BACKEND_WARP,
+                         active_socks_host="127.0.0.1",
+                         active_socks_port=_bridge_socks_for(cfg, BACKEND_WARP),
+                         route_generation=_next_route_generation(st))
+            alt = _rotate_warp(cfg, log, state, why or "rotation")
+            if alt.get("ok"):
+                _activate_backend(cfg, state, log, BACKEND_WARP, pinner)
+                return alt
+        return result
 
     if target == BACKEND_PSIPHON:
         _clear_warp_tun_for_psiphon(cfg, state, log)
@@ -3764,9 +4990,25 @@ def _rotate_locked(cfg: Config, log: Log, state: State, why: str = "",
         # Psiphon could not carry traffic: WARP is going to, so put its TUN
         # back before we hand the host back to it.
         _restore_warp_tun(cfg, state, log, why="the fallback attempt did not take")
-        # A failed fallback is not the end of the ladder: try WARP once more
-        # unless the operator pinned Psiphon.
+        # A failed fallback is not the end of the ladder: try Riseup, then WARP
+        # once more, unless the operator pinned Psiphon.
         if forced != BACKEND_PSIPHON and cfg.backend_mode != BACKEND_PSIPHON:
+            riseup = Riseup(cfg, log)
+            r_ok, _r_why = riseup.available()
+            if r_ok:
+                log("backend: trying Riseup after the failed Psiphon rotation",
+                    "WARN")
+                _clear_warp_tun_for_psiphon(cfg, state, log)
+                recovered = _rotate_riseup(cfg, log, state, why or "rotation")
+                if recovered.get("ok"):
+                    return recovered
+                _restore_warp_tun(cfg, state, log,
+                                  why="the Riseup recovery did not take")
+            st = state.load()
+            state.update(active_backend=BACKEND_WARP,
+                         active_socks_host="127.0.0.1",
+                         active_socks_port=_bridge_socks_for(cfg, BACKEND_WARP),
+                         route_generation=_next_route_generation(st))
             log("backend: Psiphon could not produce a working exit — trying WARP",
                 "WARN")
             state.update(active_backend=BACKEND_WARP,
@@ -3796,28 +5038,57 @@ def _rotate_locked(cfg: Config, log: Log, state: State, why: str = "",
     _restore_warp_tun(cfg, state, log)
     # Point the bridge at WARP before probing: after a fallback episode the
     # dynamic bridge would otherwise still measure Psiphon's egress and call it
-    # a WARP result.
+    # a WARP result. Remember the previous route so a failed return can put it
+    # back instead of leaving state claiming a tunnel that did not take.
+    prior = state.load()
+    prior_backend = prior.get("active_backend") or BACKEND_WARP
     state.update(active_backend=BACKEND_WARP,
-                 active_socks_port=_bridge_socks_for(cfg, BACKEND_WARP))
+                 active_socks_host="127.0.0.1",
+                 active_socks_port=_bridge_socks_for(cfg, BACKEND_WARP),
+                 route_generation=_next_route_generation(prior))
     if cfg.proxy_mode:
-        Bridge(cfg, log).ensure()
+        Bridge(cfg, log).ensure(needed=True)
     result = _rotate_warp(cfg, log, state, why or "rotation")
     if result.get("ok"):
         _activate_backend(cfg, state, log, BACKEND_WARP, pinner)
-        # Only after WARP has passed rotation/verification and become active:
-        # until then the existing fallback is the recovery path.
-        if (st.get("active_backend") or BACKEND_WARP) == BACKEND_PSIPHON:
-            Psiphon(cfg, log).stop()
+        # Only after WARP has passed rotation/verification and actually become
+        # the active route: until then the existing fallback is the recovery
+        # path. Use the route we came from, not the state _activate_backend
+        # just wrote — reading it back made this branch unreachable.
+        fresh = state.load()
+        if fresh.get("active_backend") == BACKEND_WARP:
+            if prior_backend == BACKEND_PSIPHON:
+                Psiphon(cfg, log).stop()
+            elif prior_backend == BACKEND_RISEUP:
+                try:
+                    Riseup(cfg, log).stop()
+                except Exception:
+                    pass
         return result
 
     # A failed automatic return is not an ordinary WARP-first failure: the
-    # machine was already relying on Psiphon, and the bridge was pointed at
-    # WARP for the probe. Bounce immediately instead of waiting to accumulate
-    # a new fallback threshold. Do not compete with a rotation already holding
-    # the lock, and do not silently override an operator's explicit WARP pin.
-    returning = (st.get("active_backend") == BACKEND_PSIPHON)
+    # machine was already relying on a fallback, and the bridge was pointed at
+    # WARP for the probe. Rotate within that fallback immediately instead of
+    # waiting to accumulate a new fallback threshold.
     auto_return = not forced and cfg.backend_mode == "auto"
+    returning = prior_backend in (BACKEND_PSIPHON, BACKEND_RISEUP)
     if returning and auto_return and result.get("error") != "rotation already in progress":
+        if prior_backend == BACKEND_RISEUP:
+            log("backend: WARP return failed; attempting Riseup recovery", "WARN")
+            _clear_warp_tun_for_psiphon(cfg, state, log)
+            recovered = _rotate_riseup(cfg, log, state,
+                                       why or "failed WARP return")
+            if recovered.get("ok"):
+                state.update(fallback_activated_at=now())
+                recovered["returned_after_failed_warp"] = True
+                recovered["failed_warp_return"] = result
+                return recovered
+            log("backend: Riseup recovery after failed WARP return also failed",
+                "ERROR")
+            _restore_warp_tun(cfg, state, log,
+                              why="both return and recovery failed")
+            result["riseup_recovery"] = recovered
+            return result
         log("backend: WARP return failed; attempting Psiphon recovery", "WARN")
         _clear_warp_tun_for_psiphon(cfg, state, log)
         recovered = _rotate_psiphon(cfg, log, state, why or "failed WARP return")
@@ -3830,6 +5101,36 @@ def _rotate_locked(cfg: Config, log: Log, state: State, why: str = "",
         _restore_warp_tun(cfg, state, log, why="both return and recovery failed")
         result["psiphon_recovery"] = recovered
         return result
+    if returning:
+        # No automatic recovery is allowed (forced WARP or an operator pin):
+        # put a still-healthy fallback route back instead of leaving state on a
+        # WARP probe that did not take.
+        restored_fallback = ""
+        if prior_backend == BACKEND_PSIPHON:
+            try:
+                ps = Psiphon(cfg, log)
+                if ps.pid() and ps.socks_open():
+                    restored_fallback = BACKEND_PSIPHON
+            except Exception:
+                restored_fallback = ""
+        elif prior_backend == BACKEND_RISEUP:
+            try:
+                if Riseup(cfg, log).connected():
+                    restored_fallback = BACKEND_RISEUP
+            except Exception:
+                restored_fallback = ""
+        if restored_fallback:
+            log(f"backend: WARP return failed; the {restored_fallback} fallback "
+                "is still healthy - restoring its route", "WARN")
+            st2 = state.load()
+            state.update(
+                active_backend=restored_fallback,
+                active_socks_host=_bridge_socks_host_for(cfg, restored_fallback),
+                active_socks_port=_bridge_socks_for(cfg, restored_fallback),
+                route_generation=_next_route_generation(st2))
+            Bridge(cfg, log).ensure(needed=True)
+            result["restored_backend"] = restored_fallback
+        return result
     if forced == BACKEND_WARP or cfg.backend_mode == BACKEND_WARP:
         return result
 
@@ -3840,32 +5141,59 @@ def _rotate_locked(cfg: Config, log: Log, state: State, why: str = "",
     state.update(warp_fail_streak=streak)
     psiphon = Psiphon(cfg, log)
     ps_ok, ps_why = psiphon.available()
+    riseup = Riseup(cfg, log)
+    r_ok, r_why = riseup.available()
     warp_usable = bool(cfg.warp_bin)
     reason = ""
     if not warp_usable:
         reason = "warp-cli is not installed"
     elif cfg.backend_mode == BACKEND_PSIPHON:
         reason = f"OUC_BACKEND_MODE={BACKEND_PSIPHON}"
+    elif cfg.backend_mode == BACKEND_RISEUP:
+        reason = f"OUC_BACKEND_MODE={BACKEND_RISEUP}"
     elif streak >= cfg.warp_fallback_threshold:
         reason = (f"{streak} failed WARP attempts "
                   f"(threshold {cfg.warp_fallback_threshold})")
-    if not reason or not ps_ok:
+    if not reason or not (ps_ok or r_ok):
         return result
-    log(f"backend: escalating to Psiphon — {reason}", "WARN")
-    # Do not record a fallback episode here: if Psiphon cannot produce a
-    # working exit there is no episode to time out, and a stray timestamp
-    # would make `status` claim a fallback that never happened. The rotation
-    # sets it itself on success.
-    _clear_warp_tun_for_psiphon(cfg, state, log)
-    escalated = _rotate_psiphon(cfg, log, state, why or "rotation")
-    if escalated.get("ok"):
-        escalated["escalated_from"] = BACKEND_WARP
-        escalated["escalation_reason"] = reason
-        return escalated
-    # Leaving WARP's TUN down after a failed escalation would be a silent
-    # outage dressed up as a failed rotation.
-    _restore_warp_tun(cfg, state, log, why="the fallback attempt did not take")
-    log("backend: Psiphon did not produce a working exit either", "ERROR")
+    # A completed Psiphon cycle means the next rung, not another pass over the
+    # same regions. Only `auto` climbs; an explicit Psiphon pin stays on it.
+    ps_regions = set(cfg.psiphon_regions or [])
+    ps_visited = st.get("psiphon_cycle_visited")
+    ps_visited = set(ps_visited) if isinstance(ps_visited, list) else set()
+    ps_done = (cfg.backend_mode == "auto" and bool(ps_regions)
+               and ps_regions.issubset(ps_visited))
+    if ps_ok and not ps_done and cfg.backend_mode != BACKEND_RISEUP:
+        log(f"backend: escalating to Psiphon - {reason}", "WARN")
+        # Do not record a fallback episode here: if Psiphon cannot produce a
+        # working exit there is no episode to time out, and a stray timestamp
+        # would make `status` claim a fallback that never happened. The rotation
+        # sets it itself on success.
+        _clear_warp_tun_for_psiphon(cfg, state, log)
+        escalated = _rotate_psiphon(cfg, log, state, why or "rotation")
+        if escalated.get("ok"):
+            escalated["escalated_from"] = BACKEND_WARP
+            escalated["escalation_reason"] = reason
+            return escalated
+        # Leaving WARP's TUN down after a failed escalation would be a silent
+        # outage dressed up as a failed rotation.
+        _restore_warp_tun(cfg, state, log,
+                          why="the fallback attempt did not take")
+        log("backend: Psiphon did not produce a working exit either", "ERROR")
+    elif ps_done:
+        log("backend: every Psiphon region has been cycled - escalating to "
+            "Riseup", "WARN")
+    if r_ok and cfg.backend_mode != BACKEND_PSIPHON:
+        log(f"backend: escalating to Riseup - {reason}", "WARN")
+        _clear_warp_tun_for_psiphon(cfg, state, log)
+        escalated = _rotate_riseup(cfg, log, state, why or "rotation")
+        if escalated.get("ok"):
+            escalated["escalated_from"] = BACKEND_WARP
+            escalated["escalation_reason"] = reason
+            return escalated
+        _restore_warp_tun(cfg, state, log,
+                          why="the Riseup attempt did not take")
+        log("backend: Riseup did not produce a working exit either", "ERROR")
     return result
 
 
@@ -4098,16 +5426,28 @@ class Supervisor:
         own interface is a deadlock: the DROP kills every relay connection. The
         reverse mistake — leaving the owner-scoped proxy rules in place after
         returning to WARP — would leave opencode unable to use the tunnel.
+        Riseup is a third dialect: the tun interface is allowed, but the
+        OpenVPN control channel to its gateway must stay reachable too.
         """
         if self.cfg.proxy_mode:
             return                  # no firewall is managed in proxy mode
         if not self.cfg.kill_switch:
             return
-        wanted = GUARD_PROXY if backend == BACKEND_PSIPHON else GUARD_TUNNEL
+        if backend == BACKEND_PSIPHON:
+            wanted = GUARD_PROXY
+        elif backend == BACKEND_RISEUP:
+            wanted = GUARD_RISEUP
+        else:
+            wanted = GUARD_TUNNEL
         if backend == BACKEND_WARP and not self.warp.connected():
             if self.fw.installed():
                 self.fw.lift()
                 self.log("tunnel down — kill-switch lifted", "WARN")
+            return
+        if backend == BACKEND_RISEUP and not Riseup(self.cfg, self.log).connected():
+            if self.fw.installed():
+                self.fw.lift()
+                self.log("riseup down — kill-switch lifted while repairing", "WARN")
             return
         if self.fw.mode() != wanted or not self.fw.installed():
             if self.fw.install(wanted):
@@ -4115,6 +5455,9 @@ class Supervisor:
                 if wanted == GUARD_PROXY:
                     self.log("kill-switch switched to proxy-compatible mode for "
                              "the Psiphon fallback (egress scoped by owner)")
+                elif wanted == GUARD_RISEUP:
+                    self.log("kill-switch switched to Riseup mode (egress scoped "
+                             "to the Riseup interface and gateway)")
 
     def handle_request(self) -> None:
         req, req_path = None, ""
@@ -4159,7 +5502,54 @@ class Supervisor:
             return BACKEND_WARP
 
     def on_fallback(self) -> bool:
-        return self.backend() == BACKEND_PSIPHON
+        return self.backend() in (BACKEND_PSIPHON, BACKEND_RISEUP)
+
+    def ensure_riseup(self) -> None:
+        """Own the Riseup tunnel and its relay the way ensure_tunnel() owns WARP.
+
+        A crashed openvpn or relay leaves state saying "riseup" while the SOCKS
+        port is dead. Restart the last gateway first (cheap); only a gateway
+        that cannot be restored costs a full rotation.
+        """
+        rs = Riseup(self.cfg, self.log)
+        if rs.connected():
+            return
+        if time.monotonic() - getattr(self, "_last_riseup_fix", float("-inf")) < 15:
+            return
+        self._last_riseup_fix = time.monotonic()
+        st = self.state.load()
+        if self.fw.installed() and self.fw.mode() == GUARD_RISEUP:
+            self.fw.lift()
+            self.log("riseup: tunnel down — guard lifted while repairing", "WARN")
+        host = str(st.get("riseup_gateway") or "")
+        gw = None
+        if host:
+            try:
+                for candidate in rs.gateways(refresh=False):
+                    if candidate.get("host") == host:
+                        gw = candidate
+                        break
+            except Exception:
+                gw = None
+        if gw is not None:
+            ok, detail = rs.start(gw)
+            if ok:
+                relay_ok, relay_detail = rs.ensure_relay()
+                if relay_ok:
+                    self.state.update(
+                        active_socks_host=self.cfg.riseup_socks_host,
+                        active_socks_port=self.cfg.riseup_socks_port)
+                    self.log(f"riseup: tunnel restored on {host}")
+                    return
+                self.log(f"riseup: relay could not be restored ({relay_detail})",
+                         "ERROR")
+                return
+            self.log(f"riseup: could not restore {host} ({detail})", "WARN")
+        self.log("riseup: no restorable gateway — rotating", "WARN")
+        res = rotate(self.cfg, self.log, self.state, why="riseup-down")
+        if not res.get("ok"):
+            self.log("riseup repair failed — staying open (real IP visible) and "
+                     "retrying next tick", "SECURITY")
 
     def ensure_fallback(self) -> None:
         """Own the Psiphon tunnel the way ensure_tunnel() owns WARP.
@@ -4194,8 +5584,9 @@ class Supervisor:
     def tick(self, baseline: bool = False) -> None:
         # The bridge is needed whenever HTTP-proxy traffic must reach SOCKS5:
         # always in proxy mode, and in tunnel mode as soon as the ladder has
-        # escalated to Psiphon.
-        on_fallback = self.on_fallback()
+        # escalated to a non-WARP backend.
+        backend = self.backend()
+        on_fallback = backend in (BACKEND_PSIPHON, BACKEND_RISEUP)
         if self.cfg.proxy_mode or on_fallback:
             self.bridge.ensure(needed=True)
         # Scan before the tunnel check: repairing a dead tunnel can block for a
@@ -4207,12 +5598,16 @@ class Supervisor:
             _skip_supervisor_history(self.cfg)
         else:
             scan_wall(self.cfg, self.state, self.log, baseline=baseline)
-        if on_fallback:
+        if backend == BACKEND_PSIPHON:
             # Psiphon carries the traffic: keep its tunnel alive, keep the IPv6
             # pin off (Psiphon exits are IPv4), and hand the guard over.
             self.ensure_fallback()
             self.ensure_pin(False)
             self.enforce_firewall(backend=BACKEND_PSIPHON)
+        elif backend == BACKEND_RISEUP:
+            self.ensure_riseup()
+            self.ensure_pin(False)
+            self.enforce_firewall(backend=BACKEND_RISEUP)
         else:
             self.ensure_tunnel()
             self.sync_address()        # WARP may have moved us on its own
@@ -4628,6 +6023,7 @@ def _stop_inflight(cfg: Config, log: Log, quiet: bool) -> None:
     try:
         Bridge(cfg, log).stop()          # a dying hop may have re-ensured it
         Psiphon(cfg, log).stop()
+        Riseup(cfg, log).stop()
     except Exception:
         pass
 
@@ -4643,6 +6039,7 @@ def cmd_stop(args, cfg: Config, log: Log, quiet: bool = False) -> int:
         Pinner(cfg, log).remove()
         Bridge(cfg, log).stop()
         Psiphon(cfg, log).stop()
+        Riseup(cfg, log).stop()
         return 0
     pid = read_pidfile(cfg.pid_file)
     if not pid or not pid_alive(pid):
@@ -4653,6 +6050,7 @@ def cmd_stop(args, cfg: Config, log: Log, quiet: bool = False) -> int:
         # nothing ever will.
         Bridge(cfg, log).stop()
         Psiphon(cfg, log).stop()
+        Riseup(cfg, log).stop()
         _stop_inflight(cfg, log, quiet)
         if not quiet:
             print("not running")
@@ -4673,6 +6071,7 @@ def cmd_stop(args, cfg: Config, log: Log, quiet: bool = False) -> int:
     Firewall(cfg, log).teardown()
     Bridge(cfg, log).stop()
     Psiphon(cfg, log).stop()
+    Riseup(cfg, log).stop()
     _stop_inflight(cfg, log, quiet)
     try:
         os.unlink(cfg.pid_file)
@@ -4775,11 +6174,19 @@ def cmd_status(args, cfg: Config, log: Log) -> int:
           f"   block: {info['current_block'] or '?'}")
     bk = info["backends"]
     ps = bk["psiphon"]
-    if bk["mode"] == "warp" and not ps["available"]:
-        print(f"  · backend: {bk['active']} (Psiphon fallback not installed)")
+    rs = bk["riseup"]
+    if bk["mode"] == "warp" and not ps["available"] and not rs["available"]:
+        print(f"  · backend: {bk['active']} (fallbacks not installed)")
     else:
-        where = "WARP" if bk["active"] == BACKEND_WARP else f"Psiphon ({ps['next_region']} next)"
-        print(f"  · backend: {where}   bridge -> socks5://127.0.0.1:{bk['active_socks_port']}"
+        if bk["active"] == BACKEND_PSIPHON:
+            where = f"Psiphon ({ps['next_region']} next)"
+        elif bk["active"] == BACKEND_RISEUP:
+            where = (f"Riseup ({rs['gateway'] or 'no gateway'}, "
+                     f"tun {rs['tun_ip'] or '?'})")
+        else:
+            where = "WARP"
+        print(f"  · backend: {where}   bridge -> "
+              f"socks5://{bk['active_socks_host']}:{bk['active_socks_port']}"
               f"   warp fails {bk['warp']['fail_streak']}/{bk['warp']['fallback_threshold']}")
     ks = info["kill_switch"]
     if not ks["configured"]:
@@ -4793,6 +6200,8 @@ def cmd_status(args, cfg: Config, log: Log) -> int:
         ks_txt = "unknown (run with sudo to verify)"
     if ks["mode"] == GUARD_PROXY:
         ks_txt += " — proxy mode (egress scoped to the account that runs opencode)"
+    elif ks["mode"] == GUARD_RISEUP:
+        ks_txt += " — Riseup mode (egress scoped to the Riseup interface)"
     elif ks["mode"] == GUARD_TUNNEL:
         ks_txt += " — tunnel mode (egress scoped to the WARP interface)"
     print(f"  {'!' if ks['degraded'] else ok(ks['installed'])} kill-switch: {ks_txt}"
@@ -4821,10 +6230,10 @@ def cmd_status(args, cfg: Config, log: Log) -> int:
         print(f"  ✓ warp mode: full tunnel (TUN {cfg.tun_iface}), kill-switch armed")
 
     pin = info["pin"]
-    on_fallback = (info["backends"]["active"] == BACKEND_PSIPHON)
+    on_fallback = info["backends"]["active"] in (BACKEND_PSIPHON, BACKEND_RISEUP)
     if on_fallback and not pin["installed"]:
-        print("  ✓ ipv6 pin: off — Psiphon exits are IPv4, so the pin is lifted "
-              "for the duration of the fallback")
+        print(f"  ✓ ipv6 pin: off — the {info['backends']['active']} exit is "
+              "IPv4, so the pin is lifted for the duration of the fallback")
     elif pin["enabled"]:
         print(f"  {'✓' if pin['installed'] else '!'} ipv6 pin: "
               + (f"on ({', '.join(pin['addresses']) or 'resolved'}) — opencode uses the tunnel"
@@ -4924,6 +6333,12 @@ def _print_hop(res: dict) -> None:
         extra = (f" (escalated from WARP: {res['escalation_reason']})"
                  if res.get("escalated_from") else "")
         print(f"  backend: psiphon, region {region}{extra}")
+    elif backend == BACKEND_RISEUP:
+        gateway = res.get("gateway") or "?"
+        location = res.get("location") or "?"
+        extra = (f" (escalated from WARP: {res['escalation_reason']})"
+                 if res.get("escalated_from") else "")
+        print(f"  backend: riseup, gateway {gateway} ({location}){extra}")
     if res.get("ok"):
         print(f"  ✓ rotated in {res.get('duration', '?')}s — resend your message")
     else:
@@ -5054,13 +6469,18 @@ def backend_report(cfg: Config, state: "State | None" = None) -> dict:
     st = (state or State(cfg)).load()
     psiphon = Psiphon(cfg, log=None)
     ok, detail = psiphon.available()
+    riseup = Riseup(cfg, log=None)
+    r_ok, r_detail = riseup.available()
     active = st.get("active_backend") or BACKEND_WARP
     port = int(st.get("active_socks_port") or 0) or _bridge_socks_for(cfg, active)
+    host = str(st.get("active_socks_host") or _bridge_socks_host_for(cfg, active))
     since = int(st.get("fallback_activated_at") or 0)
     return {
         "mode": cfg.backend_mode,
         "active": active,
         "active_socks_port": port,
+        "active_socks_host": host,
+        "route_generation": _route_generation(st),
         "warp": {"bin": cfg.warp_bin, "socks_port": cfg.proxy_socks_port,
                  "fail_streak": int(st.get("warp_fail_streak") or 0),
                  "fallback_threshold": cfg.warp_fallback_threshold},
@@ -5080,6 +6500,21 @@ def backend_report(cfg: Config, state: "State | None" = None) -> dict:
                     "regions": cfg.psiphon_regions,
                     "config": cfg.psiphon_config,
                     "data_dir": cfg.psiphon_data},
+        "riseup": {"available": r_ok,
+                   "problem": "" if r_ok else r_detail,
+                   "bin": cfg.riseup_bin,
+                   "running": bool(riseup.pid()),
+                   "pid": riseup.pid(),
+                   "relay_pid": riseup.relay_pid(),
+                   "socks": f"{cfg.riseup_socks_host}:{cfg.riseup_socks_port}",
+                   "socks_open": port_open(cfg.riseup_socks_host,
+                                           cfg.riseup_socks_port),
+                   "iface": cfg.riseup_iface,
+                   "tun_ip": riseup.tun_ip(),
+                   "gateway": st.get("riseup_gateway") or "",
+                   "rotations": int(st.get("riseup_rotations") or 0),
+                   "gateway_index": int(st.get("riseup_gateway_index") or 0),
+                   "config": cfg.riseup_config},
         "fallback_activated_at": since,
         "fallback_age_seconds": (now() - since) if since else 0,
         "warp_probe_at": (since + cfg.blacklist_ttl) if since else 0,
@@ -5151,6 +6586,25 @@ def cmd_doctor(args, cfg: Config, log: Log) -> int:
         problems.append(
             f"psiphon bootstrap config invalid ({ps_cfg_detail}): "
             "delete it and run 'ouc hop --backend psiphon' to regenerate")
+    # Riseup is the optional third rung. It is not a problem when openvpn is
+    # simply absent, but it is when the operator pinned it or it is carrying
+    # traffic and cannot.
+    rs = Riseup(cfg, log)
+    rs_ok, rs_detail = rs.available()
+    rs_live = rs.connected()
+    rs_active = (state.get("active_backend") == BACKEND_RISEUP)
+    print(f"  {ok(rs_ok and (rs_live or not rs_active))} riseup fallback: "
+          + (f"ready ({rs_detail})" if rs_ok else f"unavailable ({rs_detail})")
+          + (f" · tunnel {'up' if rs_live else 'DOWN'} on {cfg.riseup_iface}"
+             f" ({rs.tun_ip() or 'no ip'})" if rs_active else ""))
+    if cfg.backend_mode == BACKEND_RISEUP and not rs_ok:
+        problems.append(
+            "OUC_BACKEND_MODE=riseup but openvpn is not installed: install it "
+            "or set OUC_RISEUP_BIN")
+    elif rs_active and not rs_live:
+        problems.append(
+            "the active backend is Riseup but its tunnel/relay is down: run "
+            "'sudo ouc hop --backend riseup'")
     # advertising check: this build must never plant agent rules
     planted = os.path.join(cfg.target_home, ".opencode/AGENTS.md")
     if os.path.exists(planted):
@@ -5296,11 +6750,20 @@ def cmd_uninstall(args, cfg: Config, log: Log) -> int:
     # the installer put it there — an operator-supplied binary is left alone.
     print("  stopping psiphon fallback tunnel...")
     Psiphon(cfg, log).stop()
+    print("  stopping riseup fallback tunnel...")
+    Riseup(cfg, log).stop()
     if cfg.psiphon_installed_by_ouc:
-        for _bin in (cfg.psiphon_bin,
-                     "/usr/local/bin/psiphon-tunnel-core",
-                     "/opt/psiphon/psiphon-tunnel-core"):
-            if _bin and os.path.isfile(_bin):
+        # Delete only paths this installer owns. cfg.psiphon_bin may be an
+        # operator override (OUC_PSIPHON_BIN) pointing at a binary we did not
+        # install; unlinking it would destroy the user's own tool. The
+        # installer writes its copy next to the `ouc` wrapper, so that
+        # directory plus the historical defaults is the complete owned set.
+        owned = {os.path.join(os.path.dirname(BIN_PATH),
+                              "psiphon-tunnel-core"),
+                 "/usr/local/bin/psiphon-tunnel-core",
+                 "/opt/psiphon/psiphon-tunnel-core"}
+        for _bin in sorted(owned):
+            if os.path.isfile(_bin):
                 try:
                     os.unlink(_bin)
                     print(f"    removed {_bin}")
@@ -5499,15 +6962,18 @@ def opencode_env(cfg: Config, cwd: "str | None" = None) -> dict:
     via_bridge = cfg.proxy_mode
     if not via_bridge:
         # Two independent reasons the bridge is the only way out, and both
-        # matter during a handover: Psiphon is carrying the traffic, *or* the
-        # guard is already in its owner-scoped dialect and is dropping direct
-        # egress. Keying only on active_backend left a window — measured live as
-        # `Failed to fetch models.dev` from a resumed run — where state still
-        # said "warp" while nothing but the bridge could reach the internet.
+        # matter during a handover: a non-WARP backend is carrying the traffic,
+        # *or* the guard is already in an owner/interface-scoped dialect and is
+        # dropping direct egress. Keying only on active_backend left a window —
+        # measured live as `Failed to fetch models.dev` from a resumed run —
+        # where state still said "warp" while nothing but the bridge could
+        # reach the internet.
         try:
             st = State(cfg).load()
-            via_bridge = (st.get("active_backend") == BACKEND_PSIPHON
-                          or str(st.get("guard_mode") or "") == GUARD_PROXY)
+            via_bridge = (st.get("active_backend") in (BACKEND_PSIPHON,
+                                                       BACKEND_RISEUP)
+                          or str(st.get("guard_mode") or "")
+                          in (GUARD_PROXY, GUARD_RISEUP))
         except Exception:
             via_bridge = False
     if via_bridge:
@@ -5518,6 +6984,19 @@ def opencode_env(cfg: Config, cwd: "str | None" = None) -> dict:
         env["NO_PROXY"] = env["no_proxy"] = "localhost,127.0.0.1,::1"
         env.pop("ALL_PROXY", None)
         env.pop("all_proxy", None)
+        # The bridge is normally the supervisor's job. In tunnel mode it is
+        # only started when the ladder escalates, so a race can hand opencode a
+        # proxy URL before that start completes. Ensure it for fallback
+        # dialects only; in plain proxy mode `ouc start` owns it and a library
+        # caller should not spawn daemons behind the supervisor's back.
+        try:
+            st = State(cfg).load()
+            if (st.get("active_backend") in (BACKEND_PSIPHON, BACKEND_RISEUP)
+                    or str(st.get("guard_mode") or "")
+                    in (GUARD_PROXY, GUARD_RISEUP)):
+                Bridge(cfg, lambda *a, **k: None).ensure(needed=True)
+        except Exception:
+            pass
     return env
 
 
@@ -7457,7 +8936,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = add("hop", cmd_hop, "rotate to a fresh IPv6 /64 now")
     s.add_argument("--wait", type=int, default=90)
-    s.add_argument("--backend", default="", choices=["", "warp", "psiphon"],
+    s.add_argument("--backend", default="", choices=["", *BACKENDS],
                    help="force one backend for this rotation "
                         "(default: the configured ladder)")
 
@@ -7471,8 +8950,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--listen", default="")
     s.add_argument("--socks", default="")
     s.add_argument("--dynamic", action="store_true",
-                   help="follow state.json active_socks_port (WARP or Psiphon) "
-                        "so a mid-task fallback needs no environment change")
+                   help="follow state.json active_socks_port (WARP, Psiphon or "
+                        "Riseup) so a mid-task fallback needs no environment change")
+    s = add("riseup-socks", cmd_riseup_socks,
+            "run the SOCKS5 relay whose sockets are bound to the Riseup tun")
+    s.add_argument("--listen", default="")
+    s.add_argument("--iface", default="")
+    s.add_argument("--tun-ip", default="")
+    s.add_argument("--dns", default="")
+    s.add_argument("--allow-unbound", action="store_true",
+                   help="do not require SO_BINDTODEVICE (tests only)")
     add("doctor", cmd_doctor, "health check")
     add("config", cmd_config, "print effective configuration")
 

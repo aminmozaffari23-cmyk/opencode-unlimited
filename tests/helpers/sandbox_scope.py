@@ -41,7 +41,11 @@ def assert_config_scope(cfg, root):
              'hop_fallback_request', 'hop_fallback_result',
              # v2.5.0 Psiphon fallback paths
              'psiphon_dir', 'psiphon_config', 'psiphon_pid_file',
-             'psiphon_data', 'psiphon_log')
+             'psiphon_data', 'psiphon_log',
+             # v2.6.5 Riseup third backend paths
+             'riseup_dir', 'riseup_config', 'riseup_ca', 'riseup_cert',
+             'riseup_eip_cache', 'riseup_pid_file', 'riseup_log',
+             'riseup_relay_pid_file', 'riseup_relay_log')
     for name in names:
         checked_path(getattr(cfg, name), root)
     return names
@@ -60,11 +64,33 @@ def main():
     for name in ('UNIT_PATH', 'BIN_PATH', 'LIB_DIR'):
         checked_path(getattr(module, name), root)
     helper_dir = Path(__file__).resolve().parent
-    for name in ('warp_bin', 'iptables', 'ip6tables', 'oc_bin', 'probe_cmd',
-                 'psiphon_bin'):
-        path = Path(getattr(cfg, name)).resolve()
+    # These carry every offline sandbox; a missing one would silently fall back
+    # to a real system command.
+    for name in ('warp_bin', 'iptables', 'ip6tables', 'oc_bin', 'probe_cmd'):
+        value = getattr(cfg, name)
+        if not value:
+            raise RuntimeError(f'offline fixture executable is missing: {name}')
+        path = Path(value).resolve()
         if helper_dir not in path.parents or not path.name.startswith('fake_'):
             raise RuntimeError(f'offline fixture executable is not a shipped fake: {name}')
+    # Psiphon is optional in the chaos harness (which never escalates), so a
+    # host without the engine is valid there. When a binary is present it must
+    # still be the shipped fake, never a real provider binary.
+    if cfg.psiphon_bin:
+        path = Path(cfg.psiphon_bin).resolve()
+        if helper_dir not in path.parents or not path.name.startswith('fake_'):
+            raise RuntimeError('offline fixture executable is not a shipped fake: psiphon_bin')
+    # Riseup is optional: the controller may discover a distro openvpn. Only
+    # enforce the fake rule when a test explicitly wires the backend, so the
+    # v2 runner (which never touches Riseup) stays runnable on hosts that have
+    # openvpn installed.
+    for env_name, attr in (('OUC_RISEUP_BIN', 'riseup_bin'),
+                           ('OUC_RISEUP_SOCKS_BIN', 'riseup_socks_bin')):
+        if not os.environ.get(env_name):
+            continue
+        path = Path(getattr(cfg, attr)).resolve()
+        if helper_dir not in path.parents or not path.name.startswith('fake_'):
+            raise RuntimeError(f'offline fixture executable is not a shipped fake: {attr}')
     print(f'OFFLINE_SCOPE_OK {len(names)} controller paths; all external commands are explicit fakes')
 
 
