@@ -3175,7 +3175,11 @@ def run_riseup_socks(listen_host: str, listen_port: int, iface: str,
                 host = socket.inet_ntop(socket.AF_INET6, _recv_exact(conn, 16))
             elif atyp == 3:
                 n = _recv_exact(conn, 1)[0]
-                host = _recv_exact(conn, n).decode("idna", "replace")
+                # SOCKS5 carries an ASCII/IDNA name. Python's idna codec does
+                # not accept an error handler ("Unsupported error handling:
+                # replace"), and that exception turned every hostname request
+                # into a SOCKS failure even though numeric targets worked.
+                host = _recv_exact(conn, n).decode("utf-8", "replace")
             else:
                 conn.sendall(b"\x05\x08\x00\x01\x00\x00\x00\x00\x00\x00")
                 return

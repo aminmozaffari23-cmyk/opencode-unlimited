@@ -341,6 +341,76 @@ class RiseupRelay(unittest.TestCase):
             echo.close()
             shutil.rmtree(relay_root, ignore_errors=True)
 
+    def test_socks5_relay_accepts_a_domain_name_target(self):
+        """ATYP=3 must be decoded, not rejected by the idna error handler.
+
+        curl/browsers send hostnames as domain names, so a relay that only
+        works with numeric targets passes every numeric test and fails every
+        real request. The old code called bytes.decode("idna", "replace"),
+        which raises "Unsupported error handling: replace" and answered
+        SOCKS5 with a generic failure.
+        """
+        echo = socket.socket()
+        echo.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        echo.bind(("127.0.0.1", 0))
+        echo.listen(1)
+        echo_port = echo.getsockname()[1]
+
+        def serve():
+            try:
+                conn, _ = echo.accept()
+            except OSError:
+                return
+            try:
+                conn.sendall(conn.recv(64))
+            finally:
+                conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        relay_port = free_port()
+        relay_root = Path(tempfile.mkdtemp(prefix="ouc-relay."))
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("OUC_", "FAKE_"))}
+        env.update(OUC_STATE_DIR=str(relay_root), OUC_RISEUP_TUN_IP="")
+        proc = subprocess.Popen(
+            [sys.executable, str(ROOT / "ouc.py"), "riseup-socks",
+             "--allow-unbound", "--listen", f"127.0.0.1:{relay_port}",
+             "--iface", "lo", "--tun-ip", "0.0.0.0", "--dns", "127.0.0.1"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+        try:
+            for _ in range(80):
+                try:
+                    with socket.create_connection(("127.0.0.1", relay_port),
+                                                  timeout=0.2):
+                        break
+                except OSError:
+                    time.sleep(0.05)
+            else:
+                self.fail("riseup-socks did not listen")
+            sock = socket.create_connection(("127.0.0.1", relay_port), timeout=5)
+            try:
+                sock.sendall(b"\x05\x01\x00")
+                self.assertEqual(sock.recv(2), b"\x05\x00")
+                host = b"127.0.0.1"
+                sock.sendall(b"\x05\x01\x00\x03" + bytes([len(host)]) + host
+                             + struct.pack("!H", echo_port))
+                reply = sock.recv(10)
+                self.assertEqual(reply[:2], b"\x05\x00", reply)
+                sock.sendall(b"domain-name-target\n")
+                self.assertEqual(sock.recv(64), b"domain-name-target\n")
+            finally:
+                sock.close()
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            echo.close()
+            shutil.rmtree(relay_root, ignore_errors=True)
+
 
 @unittest.skipUnless(os.geteuid() == 0,
                      "Riseup needs root to create the (fake) tunnel")
