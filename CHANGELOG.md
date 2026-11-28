@@ -1,5 +1,45 @@
 # CHANGELOG — opencode-unlimited
 
+## 2.7.1 — Riseup proxy mode for hosts without root or TUN
+
+### Added
+
+* `OUC_RISEUP_MODE` (`tun` default, `proxy`) and `OUC_RISEUP_PROXY_BIN`.
+  Proxy mode starts an operator-supplied userspace OpenVPN-to-SOCKS5 helper in
+  the foreground with `--config`, `--listen`, and `--dns`, then waits for its
+  listener. It needs no root, creates no TUN device, skips the `riseup-socks`
+  relay, and refuses to trust a SOCKS port owned by a different PID.
+* The generated profile in proxy mode uses `dev tun` without the host-mode
+  `persist-key`, `persist-tun`, or `route-nopull` directives. The helper is
+  expected to verify the gateway certificate, resolve names through the
+  tunnel, and exit non-zero when the tunnel drops.
+* `status`, `doctor`, `backend_report`, `stop`, and the guard handover are
+  mode-aware. A userspace Riseup engine uses the owner-scoped `proxy` guard
+  dialect instead of the TUN-shaped Riseup dialect. An unknown mode fails
+  closed with a clear error instead of silently falling back to TUN.
+
+### Security
+
+* No userspace helper is bundled. Riseup advertises only OpenVPN and obfs4,
+  and its profile sets `dev tun`; stock OpenVPN cannot expose an inbound
+  SOCKS5 or HTTP proxy. A tested prototype (`galang-rs/ovpn` plus a userspace
+  TCP/IP stack) reached a real Riseup exit without root or TUN, but it sets
+  `InsecureSkipVerify: true` and its CA callback continues after a
+  verification failure. Shipping it would silently accept an invalid gateway
+  certificate, so the default remains `tun` and the helper contract is
+  documented in `README.md` and `SECURITY.md`.
+
+### Tests
+
+* `t107` adds six cases: proxy mode requires a helper and does not accept a
+  missing `openvpn`; a helper is accepted without OpenVPN; an unknown mode
+  fails closed; the userspace profile omits host-mode directives; the engine
+  starts and stops without root or TUN; and a full `ouc hop --backend riseup`
+  runs with the fake helper while starting neither OpenVPN nor the relay.
+* Offline suite: 95 passed / 0 failed / 6 skipped. `t107`: 22 tests (14 run
+  unprivileged, 8 root-only). A fresh disposable Codespace re-runs the root
+  cases and the Node bridge checks; see `README.md` for the exact evidence.
+
 ## 2.7.0 — Riseup third backend and rotation/bridge hardening
 
 ### Added

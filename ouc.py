@@ -67,7 +67,7 @@ import time
 import urllib.request
 import uuid
 
-VERSION = "2.7.0"
+VERSION = "2.7.1"
 BRAND = "opencode-unlimited"
 DEFAULT_STATE_DIR = "/var/lib/opencode-unlimited"
 UNIT_NAME = "opencode-unlimited.service"
@@ -408,6 +408,19 @@ class Config:
         self.riseup_bin = os.environ.get("OUC_RISEUP_BIN") or which(
             "openvpn", "/usr/sbin/openvpn", "/usr/local/sbin/openvpn",
             "/usr/bin/openvpn")
+        # `tun` is the historical host-mode backend. `proxy` delegates the
+        # userspace OpenVPN engine to an operator-supplied helper; stock
+        # OpenVPN cannot provide one (see README, "Riseup proxy mode").
+        raw_riseup_mode = (os.environ.get("OUC_RISEUP_MODE")
+                           or disk.get("riseup_mode") or "tun")
+        self.riseup_mode = str(raw_riseup_mode).strip().lower()
+        self.riseup_mode_error = ""
+        if self.riseup_mode not in ("tun", "proxy"):
+            self.riseup_mode_error = (
+                f"unknown OUC_RISEUP_MODE={raw_riseup_mode!r}; expected "
+                "'tun' or 'proxy'")
+        self.riseup_proxy_bin = (os.environ.get("OUC_RISEUP_PROXY_BIN")
+                                 or disk.get("riseup_proxy_bin") or "")
         self.riseup_dir = os.path.join(self.state_dir, "riseup")
         self.riseup_config = os.path.join(self.riseup_dir, "openvpn.conf")
         self.riseup_ca = os.path.join(self.riseup_dir, "ca.crt")
@@ -697,6 +710,8 @@ class Config:
             "psiphon_regions": self.psiphon_regions,
             "psiphon_dir": self.psiphon_dir,
             "riseup_bin": self.riseup_bin,
+            "riseup_mode": self.riseup_mode,
+            "riseup_proxy_bin": self.riseup_proxy_bin,
             "riseup_iface": self.riseup_iface,
             "riseup_socks_host": self.riseup_socks_host,
             "riseup_socks_port": self.riseup_socks_port,
@@ -2989,6 +3004,13 @@ class RiseupError(RuntimeError):
     pass
 
 
+# Keep the Popen objects for Riseup engines alive. `subprocess` warns (and can
+# leave a zombie) when a still-running Popen is garbage-collected; the
+# supervisor starts a new engine per rotation and does not keep the local
+# variable that created it. Pruned on every new start.
+_ENGINE_PROCS: list = []
+
+
 def _http_fetch(url: str, *, method: str = "POST", timeout: int = 25) -> bytes:
     """Fetch a provider document with the stdlib only (no proxy recursion).
 
@@ -3254,9 +3276,35 @@ class Riseup:
         self.log = log if log is not None else (lambda *a, **k: None)
         self._eip: dict | None = None
 
+    def engine_bin(self) -> str:
+        """The process that owns the tunnel: openvpn or the userspace helper."""
+        if self.cfg.riseup_mode == "proxy":
+            return self.cfg.riseup_proxy_bin or ""
+        return self.cfg.riseup_bin or ""
+
+    def engine_name(self) -> str:
+        if self.cfg.riseup_mode == "proxy":
+            return (os.path.basename(self.cfg.riseup_proxy_bin or "")
+                    or "riseup-proxy")
+        return "openvpn"
+
     # -- discovery -------------------------------------------------------
     def available(self) -> tuple:
-        path = self.cfg.riseup_bin or ""
+        if self.cfg.riseup_mode_error:
+            return False, self.cfg.riseup_mode_error
+        if self.cfg.riseup_mode == "proxy":
+            path = self.engine_bin()
+            if not path:
+                return False, ("Riseup proxy mode needs a userspace "
+                               "OpenVPN-to-SOCKS5 helper; set "
+                               "OUC_RISEUP_PROXY_BIN (stock openvpn cannot do "
+                               "this — see README, 'Riseup proxy mode')")
+            if not os.path.isfile(path):
+                return False, f"userspace Riseup proxy missing: {path}"
+            if not os.access(path, os.X_OK):
+                return False, f"userspace Riseup proxy is not executable: {path}"
+            return True, path
+        path = self.engine_bin()
         if not path:
             return False, "openvpn not found (set OUC_RISEUP_BIN)"
         if not os.path.isfile(path):
@@ -3274,7 +3322,8 @@ class Riseup:
                 cmd = fh.read().replace(b"\0", b" ").decode(errors="replace")
         except OSError:
             return 0
-        return pid if "openvpn" in cmd.lower() else 0
+        needle = self.engine_name().lower()
+        return pid if needle and needle in cmd.lower() else 0
 
     def relay_pid(self) -> int:
         pid = read_pidfile(self.cfg.riseup_relay_pid_file)
@@ -3290,6 +3339,7 @@ class Riseup:
 
     def _orphan_pids(self) -> list:
         mine = os.path.abspath(self.cfg.riseup_config)
+        needle = self.engine_name().lower()
         found = []
         try:
             entries = os.listdir("/proc")
@@ -3303,7 +3353,7 @@ class Riseup:
                     cmd = fh.read().replace(b"\0", b" ").decode(errors="replace")
             except OSError:
                 continue
-            if "openvpn" in cmd.lower() and mine in cmd:
+            if needle and needle in cmd.lower() and mine in cmd:
                 found.append(int(entry))
         return found
 
@@ -3338,6 +3388,10 @@ class Riseup:
         return tun_exists(self.cfg.riseup_iface) and bool(self.tun_ip())
 
     def connected(self) -> bool:
+        if self.cfg.riseup_mode == "proxy":
+            return (bool(self.pid())
+                    and port_open(self.cfg.riseup_socks_host,
+                                  self.cfg.riseup_socks_port))
         return (bool(self.pid()) and self.tun_ready()
                 and port_open(self.cfg.riseup_socks_host,
                               self.cfg.riseup_socks_port))
@@ -3439,17 +3493,19 @@ class Riseup:
                         "proto": proto, "location": location})
         return out
 
-    def config_text(self, gw: dict) -> str:
+    def config_text(self, gw: dict, userspace: bool = False) -> str:
         remote = gw.get("ip") or gw.get("host")
         lines = [
             "client",
-            f"dev {self.cfg.riseup_iface}",
+            f"dev {'tun' if userspace else self.cfg.riseup_iface}",
             "dev-type tun",
             f"proto {gw.get('proto') or 'tcp4'}",
             f"remote {remote} {gw.get('port')}",
             "nobind",
-            "persist-key",
-            "persist-tun",
+        ]
+        if not userspace:
+            lines += ["persist-key", "persist-tun"]
+        lines += [
             "remote-cert-tls server",
             "auth SHA512",
             "cipher AES-256-GCM",
@@ -3461,10 +3517,10 @@ class Riseup:
             f"ca {os.path.abspath(self.cfg.riseup_ca)}",
             f"cert {os.path.abspath(self.cfg.riseup_cert)}",
             f"key {os.path.abspath(self.cfg.riseup_cert)}",
-            "route-nopull",
-            "ping 10",
-            "ping-restart 60",
         ]
+        if not userspace:
+            lines.append("route-nopull")
+        lines += ["ping 10", "ping-restart 60"]
         return "\n".join(lines) + "\n"
 
     # -- lifecycle -------------------------------------------------------
@@ -3473,7 +3529,8 @@ class Riseup:
         path = self.cfg.riseup_config
         tmp = path + ".tmp"
         with open(tmp, "w") as fh:
-            fh.write(self.config_text(gw))
+            fh.write(self.config_text(
+                gw, userspace=self.cfg.riseup_mode == "proxy"))
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
 
@@ -3490,6 +3547,8 @@ class Riseup:
                 pass
         deadline = time.monotonic() + timeout
         while pids and time.monotonic() < deadline:
+            for p in pids:
+                _reap_child(p)
             if not any(pid_alive(p) for p in pids):
                 break
             time.sleep(0.2)
@@ -3499,12 +3558,13 @@ class Riseup:
                     os.kill(p, signal.SIGKILL)
                 except OSError:
                     pass
+            _reap_child(p)
         try:
             os.unlink(self.cfg.riseup_pid_file)
         except OSError:
             pass
         if pids:
-            self.log(f"riseup: stopped openvpn pid(s) {pids}")
+            self.log(f"riseup: stopped {self.engine_name()} pid(s) {pids}")
         return bool(pids)
 
     def stop_relay(self, timeout: float = 5.0) -> bool:
@@ -3522,6 +3582,8 @@ class Riseup:
                 pass
         deadline = time.monotonic() + timeout
         while pids and time.monotonic() < deadline:
+            for p in pids:
+                _reap_child(p)
             if not any(pid_alive(p) for p in pids):
                 break
             time.sleep(0.2)
@@ -3531,6 +3593,7 @@ class Riseup:
                     os.kill(p, signal.SIGKILL)
                 except OSError:
                     pass
+            _reap_child(p)
         try:
             os.unlink(self.cfg.riseup_relay_pid_file)
         except OSError:
@@ -3542,12 +3605,83 @@ class Riseup:
         tunnel = self.stop_tunnel()
         return relay or tunnel
 
+    def _start_proxy(self, gw: dict, wait: "float | None" = None) -> tuple:
+        """Start the operator-supplied userspace OpenVPN-to-SOCKS5 engine.
+
+        The helper must run in the foreground, bind the requested SOCKS5
+        listener, and carry DNS through the tunnel. It is deliberately not
+        bundled: the userspace OpenVPN stacks that exist today are not safe
+        enough to recommend (see README, "Riseup proxy mode").
+        """
+        self.stop()
+        try:
+            self._write_config(gw)
+        except OSError as exc:
+            return False, f"cannot write Riseup config: {exc}"
+        mkdirp(os.path.dirname(self.cfg.riseup_log), 0o755)
+        try:
+            log_fh = open(self.cfg.riseup_log, "ab", buffering=0)
+        except OSError as exc:
+            return False, f"cannot open Riseup log: {exc}"
+        host = self.cfg.riseup_socks_host
+        port = self.cfg.riseup_socks_port
+        argv = [self.engine_bin(),
+                "--config", self.cfg.riseup_config,
+                "--listen", f"{host}:{port}",
+                "--dns", self.cfg.riseup_dns]
+        env = _scrub_proxy_env(dict(os.environ))
+        try:
+            proc = subprocess.Popen(argv, stdout=log_fh, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, env=env,
+                                    start_new_session=True, bufsize=0)
+        except OSError as exc:
+            log_fh.close()
+            return False, f"cannot start the userspace Riseup proxy: {exc}"
+        _ENGINE_PROCS.append(proc)
+        _ENGINE_PROCS[:] = [p for p in _ENGINE_PROCS if p.poll() is None]
+        try:
+            with open(self.cfg.riseup_pid_file, "w") as fh:
+                fh.write(str(proc.pid))
+            os.chmod(self.cfg.riseup_pid_file, 0o644)
+        except OSError:
+            pass
+        budget = float(self.cfg.riseup_start_wait if wait is None else wait)
+        deadline = time.monotonic() + budget
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                log_fh.close()
+                tail = self._log_tail()
+                return False, (f"userspace Riseup proxy exited "
+                               f"rc={proc.returncode} {tail}"[:300])
+            if port_open(host, port):
+                owner, cmd = (port_owner(port)
+                              if host in ("127.0.0.1", "localhost") else (0, ""))
+                if owner and owner != proc.pid:
+                    log_fh.close()
+                    self.stop_tunnel()
+                    return False, (f"{host}:{port} is held by pid {owner} "
+                                   f"({cmd[:60] or 'unknown'}); refusing to "
+                                   "trust it")
+                log_fh.close()
+                self.log(f"riseup: userspace proxy up on {gw.get('host')} "
+                         f"({gw.get('ip')}:{gw.get('port')}) socks="
+                         f"{host}:{port}")
+                return True, "userspace proxy up"
+            time.sleep(0.5)
+        log_fh.close()
+        tail = self._log_tail()
+        self.stop_tunnel()
+        return False, (f"no userspace Riseup proxy within {budget:.0f}s"
+                       + (f": {tail[:200]}" if tail else ""))
+
     def start(self, gw: dict, wait: "float | None" = None) -> tuple:
         ok, detail = self.available()
         if not ok:
             return False, detail
+        if self.cfg.riseup_mode == "proxy":
+            return self._start_proxy(gw, wait)
         if os.geteuid() != 0:
-            return False, "Riseup needs root to create a TUN device"
+            return False, "Riseup TUN mode needs root to create a TUN device"
         self.stop()
         try:
             self._write_config(gw)
@@ -3568,6 +3702,8 @@ class Riseup:
         except OSError as exc:
             log_fh.close()
             return False, f"cannot start openvpn: {exc}"
+        _ENGINE_PROCS.append(proc)
+        _ENGINE_PROCS[:] = [p for p in _ENGINE_PROCS if p.poll() is None]
         try:
             with open(self.cfg.riseup_pid_file, "w") as fh:
                 fh.write(str(proc.pid))
@@ -3605,6 +3741,22 @@ class Riseup:
     def ensure_relay(self) -> tuple:
         host = self.cfg.riseup_socks_host
         port = self.cfg.riseup_socks_port
+        if self.cfg.riseup_mode == "proxy":
+            # The userspace engine is the SOCKS5 listener; there is no separate
+            # relay. Trust the port only when the pidfile names the process
+            # that owns it, so a squatter cannot inherit the route.
+            if not port_open(host, port):
+                return False, "userspace Riseup proxy is not listening"
+            pid = self.pid()
+            if not pid:
+                return False, (f"{host}:{port} is open but the Riseup proxy "
+                               "process is not ours")
+            owner, cmd = (port_owner(port)
+                          if host in ("127.0.0.1", "localhost") else (0, ""))
+            if owner and owner != pid:
+                return False, (f"{host}:{port} is held by pid {owner} "
+                               f"({cmd[:60] or 'unknown'}); refusing to trust it")
+            return True, "userspace proxy up"
         if port_open(host, port):
             pid = self.relay_pid()
             owner, cmd = port_owner(port) if host in ("127.0.0.1", "localhost") else (0, "")
@@ -3646,11 +3798,15 @@ class Riseup:
 
     def status(self) -> dict:
         ok, detail = self.available()
+        proxy = self.cfg.riseup_mode == "proxy"
         return {"available": ok, "binary": detail if ok else "",
+                "mode": self.cfg.riseup_mode,
+                "proxy_bin": self.cfg.riseup_proxy_bin,
                 "missing": "" if ok else detail,
                 "running": bool(self.pid()), "pid": self.pid(),
-                "tun": self.cfg.riseup_iface, "tun_ip": self.tun_ip(),
-                "tun_ready": self.tun_ready(),
+                "tun": "" if proxy else self.cfg.riseup_iface,
+                "tun_ip": "" if proxy else self.tun_ip(),
+                "tun_ready": False if proxy else self.tun_ready(),
                 "socks": f"{self.cfg.riseup_socks_host}:{self.cfg.riseup_socks_port}",
                 "socks_open": port_open(self.cfg.riseup_socks_host,
                                         self.cfg.riseup_socks_port),
@@ -4326,8 +4482,11 @@ def _rotate_riseup(cfg: Config, log: Log, state: State, why: str) -> dict:
         ok, detail = riseup.available()
         if not ok:
             raise RiseupError(detail)
-        if os.geteuid() != 0:
-            raise RiseupError("Riseup needs root to create a TUN device")
+        if os.geteuid() != 0 and cfg.riseup_mode != "proxy":
+            raise RiseupError(
+                "Riseup TUN mode needs root to create a TUN device; set "
+                "OUC_RISEUP_MODE=proxy and OUC_RISEUP_PROXY_BIN for an "
+                "unprivileged userspace engine")
         _wait_rotation_spacing(cfg, log, state)
         st = state.load()
         backend_before = (st.get("active_backend") or BACKEND_WARP)
@@ -4472,9 +4631,17 @@ def _rotate_riseup(cfg: Config, log: Log, state: State, why: str) -> dict:
                 pass
         if cfg.kill_switch and not cfg.proxy_mode:
             fw = Firewall(cfg, log, state)
-            if fw.install(GUARD_RISEUP):
-                log("kill-switch armed for Riseup: egress is scoped to the "
-                    "Riseup interface and its gateway")
+            # A userspace engine dials out over the host interface, so the
+            # TUN-shaped Riseup guard would drop its gateway connection.
+            guard = (GUARD_PROXY if cfg.riseup_mode == "proxy"
+                     else GUARD_RISEUP)
+            if fw.install(guard):
+                if guard == GUARD_PROXY:
+                    log("kill-switch armed for Riseup proxy mode: egress is "
+                        "scoped to the account that runs opencode")
+                else:
+                    log("kill-switch armed for Riseup: egress is scoped to the "
+                        "Riseup interface and its gateway")
             else:
                 log("kill-switch stayed off for the Riseup backend — the real "
                     "IP may be visible", "SECURITY")
@@ -5436,7 +5603,11 @@ class Supervisor:
         if backend == BACKEND_PSIPHON:
             wanted = GUARD_PROXY
         elif backend == BACKEND_RISEUP:
-            wanted = GUARD_RISEUP
+            # A userspace Riseup engine dials out over the host's own
+            # interface, exactly like Psiphon; a TUN-shaped guard would drop
+            # its gateway connection. TUN mode keeps the Riseup dialect.
+            wanted = (GUARD_PROXY if self.cfg.riseup_mode == "proxy"
+                      else GUARD_RISEUP)
         else:
             wanted = GUARD_TUNNEL
         if backend == BACKEND_WARP and not self.warp.connected():
@@ -5452,7 +5623,11 @@ class Supervisor:
         if self.fw.mode() != wanted or not self.fw.installed():
             if self.fw.install(wanted):
                 self.state.update(degraded=False)
-                if wanted == GUARD_PROXY:
+                if wanted == GUARD_PROXY and backend == BACKEND_RISEUP:
+                    self.log("kill-switch switched to proxy-compatible mode for "
+                             "the userspace Riseup backend (egress scoped by "
+                             "owner)")
+                elif wanted == GUARD_PROXY:
                     self.log("kill-switch switched to proxy-compatible mode for "
                              "the Psiphon fallback (egress scoped by owner)")
                 elif wanted == GUARD_RISEUP:
@@ -5518,7 +5693,10 @@ class Supervisor:
             return
         self._last_riseup_fix = time.monotonic()
         st = self.state.load()
-        if self.fw.installed() and self.fw.mode() == GUARD_RISEUP:
+        guard_is_riseup = (self.fw.mode() == GUARD_RISEUP
+                           or (self.cfg.riseup_mode == "proxy"
+                               and self.fw.mode() == GUARD_PROXY))
+        if self.fw.installed() and guard_is_riseup:
             self.fw.lift()
             self.log("riseup: tunnel down — guard lifted while repairing", "WARN")
         host = str(st.get("riseup_gateway") or "")
@@ -5719,6 +5897,21 @@ def pid_alive(pid: int) -> bool:
     except OSError as exc:
         return exc.errno == errno.EPERM
     return True
+
+
+def _reap_child(pid: int) -> None:
+    """Reap a child this process started, if it has already exited.
+
+    `pid_alive()` still sees a zombie, so a stop path that only signals would
+    wait its full timeout and leave the entry in the process table. The
+    supervisor starts OpenVPN, the relay and the userspace proxy, so it is the
+    process that must reap them. A PID owned by another process raises
+    ChildProcessError and is ignored.
+    """
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except (ChildProcessError, OSError):
+        pass
 
 
 def read_pidfile(path: str) -> int:
@@ -6181,8 +6374,9 @@ def cmd_status(args, cfg: Config, log: Log) -> int:
         if bk["active"] == BACKEND_PSIPHON:
             where = f"Psiphon ({ps['next_region']} next)"
         elif bk["active"] == BACKEND_RISEUP:
-            where = (f"Riseup ({rs['gateway'] or 'no gateway'}, "
-                     f"tun {rs['tun_ip'] or '?'})")
+            via = ("userspace proxy" if rs.get("mode") == "proxy"
+                   else f"tun {rs['tun_ip'] or '?'}")
+            where = (f"Riseup ({rs['gateway'] or 'no gateway'}, {via})")
         else:
             where = "WARP"
         print(f"  · backend: {where}   bridge -> "
@@ -6502,15 +6696,20 @@ def backend_report(cfg: Config, state: "State | None" = None) -> dict:
                     "data_dir": cfg.psiphon_data},
         "riseup": {"available": r_ok,
                    "problem": "" if r_ok else r_detail,
-                   "bin": cfg.riseup_bin,
+                   "mode": cfg.riseup_mode,
+                   "bin": (cfg.riseup_proxy_bin
+                           if cfg.riseup_mode == "proxy" else cfg.riseup_bin),
+                   "proxy_bin": cfg.riseup_proxy_bin,
                    "running": bool(riseup.pid()),
                    "pid": riseup.pid(),
                    "relay_pid": riseup.relay_pid(),
                    "socks": f"{cfg.riseup_socks_host}:{cfg.riseup_socks_port}",
                    "socks_open": port_open(cfg.riseup_socks_host,
                                            cfg.riseup_socks_port),
-                   "iface": cfg.riseup_iface,
-                   "tun_ip": riseup.tun_ip(),
+                   "iface": ("" if cfg.riseup_mode == "proxy"
+                             else cfg.riseup_iface),
+                   "tun_ip": ("" if cfg.riseup_mode == "proxy"
+                              else riseup.tun_ip()),
                    "gateway": st.get("riseup_gateway") or "",
                    "rotations": int(st.get("riseup_rotations") or 0),
                    "gateway_index": int(st.get("riseup_gateway_index") or 0),
@@ -6593,18 +6792,24 @@ def cmd_doctor(args, cfg: Config, log: Log) -> int:
     rs_ok, rs_detail = rs.available()
     rs_live = rs.connected()
     rs_active = (state.get("active_backend") == BACKEND_RISEUP)
-    print(f"  {ok(rs_ok and (rs_live or not rs_active))} riseup fallback: "
+    rs_proxy = cfg.riseup_mode == "proxy"
+    rs_endpoint = (f"{cfg.riseup_socks_host}:{cfg.riseup_socks_port}"
+                   if rs_proxy
+                   else f"{cfg.riseup_iface} ({rs.tun_ip() or 'no ip'})")
+    print(f"  {ok(rs_ok and (rs_live or not rs_active))} riseup fallback "
+          f"({'proxy' if rs_proxy else 'tun'}): "
           + (f"ready ({rs_detail})" if rs_ok else f"unavailable ({rs_detail})")
-          + (f" · tunnel {'up' if rs_live else 'DOWN'} on {cfg.riseup_iface}"
-             f" ({rs.tun_ip() or 'no ip'})" if rs_active else ""))
+          + (f" · {'proxy' if rs_proxy else 'tunnel'} "
+             f"{'up' if rs_live else 'DOWN'} on {rs_endpoint}"
+             if rs_active else ""))
     if cfg.backend_mode == BACKEND_RISEUP and not rs_ok:
         problems.append(
-            "OUC_BACKEND_MODE=riseup but openvpn is not installed: install it "
-            "or set OUC_RISEUP_BIN")
+            "OUC_BACKEND_MODE=riseup but its engine is unavailable: install "
+            "openvpn for tun mode or set OUC_RISEUP_PROXY_BIN for proxy mode")
     elif rs_active and not rs_live:
         problems.append(
-            "the active backend is Riseup but its tunnel/relay is down: run "
-            "'sudo ouc hop --backend riseup'")
+            "the active backend is Riseup but its engine is down: run "
+            "'ouc hop --backend riseup'")
     # advertising check: this build must never plant agent rules
     planted = os.path.join(cfg.target_home, ".opencode/AGENTS.md")
     if os.path.exists(planted):

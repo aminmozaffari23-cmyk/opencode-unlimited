@@ -1,4 +1,4 @@
-# INSTALL.md — opencode-unlimited 2.7.0
+# INSTALL.md — opencode-unlimited 2.7.1
 
 A step-by-step install guide that assumes nothing. Every command in the
 Linux and Codespaces sections was **run for real** during the test session
@@ -6,18 +6,19 @@ recorded in `TEST_RESULTS.md` (Debian 13 + GitHub Codespaces, opencode 1.19.5).
 The macOS and Windows sections are the same tool driven through a Linux
 environment; they are marked *not tested* where that is the honest answer.
 
-Since v2.7.0 the tool is **triple-engine**: WARP is the primary engine,
+Since v2.7.1 the tool is **triple-engine**: WARP is the primary engine,
 Psiphon (`psiphon-tunnel-core`) is the automatic fallback when WARP is walled,
 and Riseup is the third rung when Psiphon's regions are exhausted or cannot
-carry traffic. The installer wires up WARP and Psiphon; Riseup is optional and
-needs the distro's `openvpn` package (`--with-openvpn`).
+carry traffic. The installer wires up WARP and Psiphon; Riseup is optional.
+Its default TUN mode needs the distro's `openvpn` package (`--with-openvpn`);
+its proxy mode needs an operator-supplied userspace helper instead.
 
 ---
 
 ## 0. What you received
 
 ```
-opencode-unlimited-2.7.0.zip
+opencode-unlimited-2.7.1.zip
 ├── ouc.py               the whole tool (one Python file, stdlib only)
 ├── install.sh           installer (root) — installs WARP + Psiphon engines
 ├── uninstall.sh         remover (also: install.sh --uninstall, ouc uninstall)
@@ -26,7 +27,7 @@ opencode-unlimited-2.7.0.zip
 ├── INSTALL.md           ← you are here
 ├── UNINSTALL.md         how to remove it cleanly (WARP + Psiphon + optional Riseup)
 ├── SECURITY.md          what it touches, what it never touches
-├── CHANGELOG.md         2.0.0 → 2.7.0 history
+├── CHANGELOG.md         2.0.0 → 2.7.1 history
 ├── TEST_RESULTS.md      every test, every log, including the real wall
 └── tests/               the test suite (safe offline mode included)
 ```
@@ -54,7 +55,7 @@ machine name. Unzip it anywhere; it installs nothing until you run `install.sh`.
 | **SOCKS5 / HTTP proxy** | Two ways to say "send my traffic through this local port". |
 | **Kill-switch** | Firewall rules that stop traffic leaking out of your real connection while WARP is up. |
 | **Psiphon** | A second, independent VPN engine (`psiphon-tunnel-core`). When WARP is walled, the tool escalates to Psiphon automatically and keeps the same session alive. |
-| **Riseup** | The optional third engine: an anonymous OpenVPN tunnel plus a root-owned userspace SOCKS5 relay. Used when Psiphon's regions are exhausted or cannot carry traffic. |
+| **Riseup** | The optional third engine. Its default TUN mode is an anonymous OpenVPN tunnel plus a root-owned userspace SOCKS5 relay. Its proxy mode delegates to an operator-supplied userspace helper and needs no TUN or root. Used when Psiphon's regions are exhausted or cannot carry traffic. |
 | **Fallback / escalation** | Moving from WARP to Psiphon to Riseup (and back) without dropping your session. |
 | **Bridge** | A small local HTTP↔SOCKS5 proxy the tool runs so opencode can reach whichever engine is active. |
 | **`ouc`** | The command this tool installs (`/usr/local/bin/ouc`). |
@@ -146,8 +147,8 @@ curl -s https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|colo|warp)='
 ## 5. Install the tool
 
 ```bash
-unzip opencode-unlimited-2.7.0.zip
-cd opencode-unlimited-2.7.0      # (the folder the archive creates)
+unzip opencode-unlimited-2.7.1.zip
+cd opencode-unlimited-2.7.1      # (the folder the archive creates)
 sudo bash install.sh
 ```
 
@@ -161,7 +162,7 @@ Options (all optional; the installer is idempotent — running it twice is safe)
 | `--with-warp` | install `cloudflare-warp` via apt/dnf if `warp-cli` is missing |
 | `--with-psiphon` | install `psiphon-tunnel-core` (the second rung). **This is the default** — the binary is fetched if missing |
 | `--without-psiphon` | skip Psiphon (WARP-only install) |
-| `--with-openvpn` | install the distro's `openvpn` package so the optional Riseup third rung is available |
+| `--with-openvpn` | install the distro's `openvpn` package so the optional Riseup TUN mode is available |
 | `--without-openvpn` | do not install OpenVPN (the default) |
 | `--with-opencode` | install the opencode CLI if it is missing |
 | `--wrap` | also point `~/.local/bin/opencode` at the pinned launcher (keeps a backup) |
@@ -178,10 +179,13 @@ right ownership, so a non-root `ouc hop --backend psiphon` never hits a
 permission error.
 
 **Riseup is optional and never installed by default.** Pass `--with-openvpn`
-to install the distro package. Riseup also needs root and a usable
-`/dev/net/tun`; without all three, the ladder stops at Psiphon. The installer
-creates `/var/lib/opencode-unlimited/riseup/` and reports OpenVPN availability
-in `ouc doctor`.
+to install the distro package for TUN mode. TUN mode also needs root and a
+usable `/dev/net/tun`; without all three, the ladder stops at Psiphon. Proxy
+mode instead requires `OUC_RISEUP_MODE=proxy` and `OUC_RISEUP_PROXY_BIN`
+pointing at a userspace OpenVPN-to-SOCKS5 helper you supply and audit; no
+helper is bundled. The installer creates
+`/var/lib/opencode-unlimited/riseup/` and reports the Riseup engine in
+`ouc doctor`.
 
 > Psiphon-Labs publishes an **x86_64** Linux build only. On `aarch64` (ARM)
 > there is no upstream binary, so the installer reports the fallback as
@@ -213,7 +217,7 @@ Healthy output looks like this (real run, Debian 13):
   mode: systemd
   ✓ systemd unit installed and started
   ✓ warp tunnel: connected
-  opencode-unlimited 2.7.0  (mode: systemd)
+  opencode-unlimited 2.7.1  (mode: systemd)
   ✓ supervisor: running (pid 32380)
   ✓ egress: 2a09:bac5:b045:3705::57b:25   block: 2a09:bac5:b045:3705
   ✓ kill-switch: installed
@@ -289,7 +293,7 @@ Inside the Ubuntu shell:
 ```bash
 # WARP's Linux client does not work with WSL's default networking for TUN;
 # use proxy mode, which needs none of it.
-unzip opencode-unlimited-2.7.0.zip && cd opencode-unlimited-2.7.0
+unzip opencode-unlimited-2.7.1.zip && cd opencode-unlimited-2.7.1
 sudo bash install.sh --proxy --portable
 ```
 
@@ -313,7 +317,7 @@ There is no Linux `warp-cli` on macOS, so use a Linux container:
 docker run -it --rm --network host -v "$PWD":/w ubuntu:24.04 bash
 # inside the container:
 apt-get update && apt-get install -y python3 curl unzip
-cd /w && unzip opencode-unlimited-2.7.0.zip && cd opencode-unlimited-2.7.0
+cd /w && unzip opencode-unlimited-2.7.1.zip && cd opencode-unlimited-2.7.1
 bash install.sh --proxy --portable
 ```
 

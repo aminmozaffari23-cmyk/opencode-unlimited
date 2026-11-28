@@ -1,8 +1,10 @@
-# SECURITY.md — opencode-unlimited 2.7.0
+# SECURITY.md — opencode-unlimited 2.7.1
 
 > Triple-engine build: WARP (primary) + Psiphon (automatic fallback) + optional
-> Riseup (third rung). Riseup requires OpenVPN, root, and `/dev/net/tun`.
-> Both tunnel mode and proxy mode are qualified — see `TEST_RESULTS.md` and the
+> Riseup (third rung). Riseup **TUN mode** requires OpenVPN, root, and
+> `/dev/net/tun`. Riseup **proxy mode** delegates to an operator-supplied
+> userspace helper and needs no TUN; no helper is bundled. Both tunnel mode and
+> proxy mode are qualified — see `TEST_RESULTS.md` and the
 > live evidence in `tests/lab3/evidence/43736082698/` (18/18 core + 6/6 chaos
 > checks on a fresh root runner). Read [BEGINNER_GUIDE.md](BEGINNER_GUIDE.md)
 > for the plain-English walkthrough. The agent guardrails are not a security
@@ -75,7 +77,7 @@ iptables -I OUTPUT -j OUC_LEAKGUARD
 IPv6 is the same idea with `fe80::/10` (link-local) and `2606:4700::/32`
 (Cloudflare) allowed, everything else dropped.
 
-### 2.2 `guard_mode=proxy` (Psiphon is the active engine)
+### 2.2 `guard_mode=proxy` (Psiphon or a userspace Riseup engine is active)
 
 When the tool escalates to Psiphon, WARP's TUN device is brought down
 (`warp-cli mode proxy` — the TUN goes away but warp-svc's resolver stays),
@@ -83,12 +85,22 @@ so the tunnel dialect would block Psiphon's own relays. The guard therefore
 switches dialect **before** the TUN drops:
 
 - egress is scoped to the **local bridge** (`127.0.0.1`, the HTTP↔SOCKS5
-  bridge on port 8080) and to Psiphon's relay traffic, instead of to
+  bridge on port 8080) and to the proxy engine's relay traffic, instead of to
   `CloudflareWARP`;
-- the `/etc/hosts` IPv6 pin for `opencode.ai` is **lifted**, because Psiphon
-  is an IPv4 engine and the pin would force IPv6 that cannot reach it;
+- the `/etc/hosts` IPv6 pin for `opencode.ai` is **lifted**, because both
+  Psiphon and Riseup exits are IPv4 and the pin would force IPv6 that cannot
+  reach them;
 - `state.json` records `guard_mode: "proxy"` and `pin_lifted_for_backend`,
   so `ouc status` shows exactly which dialect is armed and why.
+
+Riseup proxy mode uses the same owner-scoped dialect because its userspace
+helper dials out over the host interface. The owner rule drops traffic from
+`OUC_TARGET_UID`, so the helper must run under a **different UID** from the
+managed `opencode` account; the installed supervisor runs it as root. A
+foreground unprivileged `ouc hop --backend riseup` cannot install the guard at
+all, so the helper and `opencode` share a UID there and the guard is simply
+absent. When WARP itself is in proxy mode, `ouc` disables the guard entirely
+(`Firewall.installed()` is false), as it did before this change.
 
 When WARP recovers, the handoff reverses: the tunnel dialect is re-armed and
 the IPv6 pin is re-installed. The transition is atomic from the guard's point
@@ -127,6 +139,8 @@ the live evidence: `hosts_matches_baseline`, `iptables_matches`,
 | supervisor | root (systemd service or daemon) | `warp-cli`, `iptables`, reading opencode's log |
 | `ouc hop` as a user | you | nothing — it drops a request file |
 | `ouc status`, `ouc doctor` | anybody | nothing (read-only state) |
+| Riseup TUN engine (`openvpn` + `riseup-socks`) | root (under the supervisor) | TUN device, `SO_BINDTODEVICE`, relay bind |
+| Riseup userspace helper (proxy mode) | the account that starts it; root under the installed supervisor | nothing by design — no TUN, no privileged port, no firewall rule |
 
 **No sudoers file is installed.** The original version shipped
 `/etc/sudoers.d/opencode-unlimited` granting passwordless root for a script
@@ -137,6 +151,14 @@ install and on uninstall.
 `/usr/local/bin/ouc` is a two-line `exec` wrapper (root-owned, `0755`);
 the program itself lives in `/usr/local/lib/opencode-unlimited/ouc.py`
 (root-owned, `0755`, not writable by your user).
+
+Riseup proxy mode does **not** add a privileged helper. `ouc` starts the
+operator-supplied binary as the same account as the supervisor (or as the
+foreground user), with the proxy environment scrubbed and a generated profile
+under the state directory. The helper is not installed, updated, or audited by
+this project, so its privilege and TLS behavior are yours to verify. No helper
+is bundled because the prototype that was tested against Riseup fails open on
+certificate verification.
 
 ## 4. The unprivileged hop channel
 

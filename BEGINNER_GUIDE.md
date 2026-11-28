@@ -1,10 +1,10 @@
 # OpenCode + ouc: the current beginner guide
 
-**Controller:** v2.7.0 · **Engines:** WARP (primary) + Psiphon (automatic fallback) + Riseup (third rung) · **Modes:** tunnel mode and proxy mode.
+**Controller:** v2.7.1 · **Engines:** WARP (primary) + Psiphon (automatic fallback) + Riseup (third rung) · **Modes:** tunnel mode and proxy mode.
 
 This guide was updated **after the executed follow-up tests, complete MiniMax task, installed Codespace update, and installed smoke tests**. For the detailed chronology, qualifications, and unsuccessful attempts, read the [English execution report](docs/reports/transport-resilience-follow-up.md). The [previous guide](docs/history/opencode-v2-first-qualification-guide.md) is preserved unchanged as historical evidence.
 
-> **The one new idea in v2.7.0, in plain English.** The tool has *three*
+> **The one new idea in v2.7.1, in plain English.** The tool has *three*
 > engines now. **WARP** is the first choice — it gives you a fresh address by
 > rotating to a new IPv6 block. But sometimes WARP itself is blocked (the
 > provider refuses every WARP address). When that happens, the tool
@@ -40,7 +40,7 @@ Other shells and non-interactive scripts do not necessarily load this Bash funct
 - **ouc** supervises managed calls, records task progress, and coordinates network recovery.
 - **WARP** is the primary engine. It supplies the connection and can rotate to a fresh IPv6 block when your quota runs out.
 - **Psiphon** is the second rung. If WARP is blocked, ouc switches to Psiphon automatically and keeps the same session alive. You can also force it with `ouc hop --backend psiphon`.
-- **Riseup** is the third rung. If Psiphon's regions are exhausted or cannot carry traffic, ouc starts an OpenVPN tunnel and a root-owned SOCKS5 relay. You can force it with `ouc hop --backend riseup`; it requires `openvpn`, root, and `/dev/net/tun`.
+- **Riseup** is the third rung. If Psiphon's regions are exhausted or cannot carry traffic, ouc starts an OpenVPN tunnel and a root-owned SOCKS5 relay. You can force it with `ouc hop --backend riseup`; by default it requires `openvpn`, root, and `/dev/net/tun`. If you cannot use root or TUN, an optional proxy mode (`OUC_RISEUP_MODE=proxy` plus `OUC_RISEUP_PROXY_BIN`) delegates the tunnel to a userspace helper you supply and audit. No helper is bundled, because the tested prototype accepts an invalid gateway certificate.
 - The **HTTP bridge** adapts OpenCode's HTTP-proxy support to whichever engine's SOCKS proxy is active (WARP on 40000, Psiphon on 9060, Riseup on 9070), so OpenCode always talks to one local address.
 - A **supervisor** is a background process keeping runtime components healthy.
 - A **session** is a particular model conversation. A model name, project directory, and session ID are different pieces of context.
@@ -68,7 +68,7 @@ Proxy settings are applied to the OpenCode subprocess tree only, not globally to
 ## 3. Check the installed build
 
 ```bash
-ouc --version     # → 2.7.0
+ouc --version     # → 2.7.1
 ouc status        # which engine is active, is the supervisor alive
 ouc doctor        # checks ALL THREE engines: WARP, Psiphon and Riseup
 sha256sum /usr/local/lib/opencode-unlimited/ouc.py
@@ -166,8 +166,9 @@ fallback ladder takes over:
    at Psiphon's SOCKS port. Your session is not dropped.
 3. It verifies Psiphon with a real request before trusting it.
 4. If Psiphon cannot produce a working exit, or every configured region has
-   been cycled, it **escalates to Riseup** when OpenVPN is available. Riseup
-   runs a host-mode OpenVPN tunnel plus a root-owned SOCKS5 relay.
+   been cycled, it **escalates to Riseup** when its engine is available.
+   The default is a host-mode OpenVPN tunnel plus a root-owned SOCKS5 relay.
+   Proxy mode replaces both with an operator-supplied userspace helper.
 5. When WARP recovers, it hands back automatically and re-arms the tunnel
    guard and the IPv6 pin.
 

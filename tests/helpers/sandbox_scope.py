@@ -85,7 +85,8 @@ def main():
     # v2 runner (which never touches Riseup) stays runnable on hosts that have
     # openvpn installed.
     for env_name, attr in (('OUC_RISEUP_BIN', 'riseup_bin'),
-                           ('OUC_RISEUP_SOCKS_BIN', 'riseup_socks_bin')):
+                           ('OUC_RISEUP_SOCKS_BIN', 'riseup_socks_bin'),
+                           ('OUC_RISEUP_PROXY_BIN', 'riseup_proxy_bin')):
         if not os.environ.get(env_name):
             continue
         path = Path(getattr(cfg, attr)).resolve()

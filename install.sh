@@ -9,7 +9,7 @@
 set -u
 
 BRAND="opencode-unlimited"
-VERSION="2.7.0"
+VERSION="2.7.1"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" && pwd)"
 
 PREFIX="${OUC_PREFIX:-/usr/local}"
@@ -66,9 +66,11 @@ usage: install.sh [options]
                      WARP is walled. This is the default: the binary is fetched
                      if it is missing. Use --without-psiphon to skip it.
   --without-psiphon  do not install psiphon-tunnel-core (WARP-only install)
-  --with-openvpn     install the distro's openvpn package so the Riseup third
-                     rung is available. It is optional and never installed by
-                     default.
+  --with-openvpn     install the distro's openvpn package so the Riseup TUN
+                     mode is available. It is optional and never installed by
+                     default. For unprivileged hosts, export
+                     OUC_RISEUP_MODE=proxy and OUC_RISEUP_PROXY_BIN=/path/to/
+                     userspace-helper before install; no helper is bundled.
   --without-openvpn  do not install openvpn (the default)
   --portable         force no-systemd mode (daemon + pidfile)
   --systemd          force systemd mode (writes the unit even if this machine has
@@ -415,6 +417,13 @@ cfg.update({"target_home": home, "kill_switch": ks, "version": "$VERSION",
             "rotation_mode": "auto", "blacklist_ttl": int(cfg.get("blacklist_ttl", 14400)),
             "psiphon_installed_by_ouc": psiphon_by_ouc,
             "warp_mode": os.environ.get("WARP_MODE_INSTALL", "auto")})
+# Riseup proxy mode is opt-in. Persist the operator's choice so the root
+# supervisor sees it even though install.sh's environment does not survive
+# into systemd. An unset variable leaves the existing config untouched.
+if os.environ.get("OUC_RISEUP_MODE"):
+    cfg["riseup_mode"] = os.environ["OUC_RISEUP_MODE"].strip().lower()
+if os.environ.get("OUC_RISEUP_PROXY_BIN"):
+    cfg["riseup_proxy_bin"] = os.environ["OUC_RISEUP_PROXY_BIN"]
 json.dump(cfg, open(path, "w"), indent=2, sort_keys=True)
 PY
 chmod 0644 "$STATE_DIR/config.json" 2>/dev/null || true
