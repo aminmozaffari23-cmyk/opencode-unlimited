@@ -10,7 +10,7 @@ automatically, verified, and without the conversation starting over.
 
 [![Version](https://img.shields.io/badge/version-2.7.2-1f6feb?style=flat-square)](CHANGELOG.md)
 [![Offline suite](https://img.shields.io/badge/offline%20suite-96%20passed%20%7C%200%20failed-2ea043?style=flat-square)](tests/run_tests.sh)
-[![Riseup suite](https://img.shields.io/badge/Riseup%20suite-26%2F26-2ea043?style=flat-square)](tests/t107_riseup_backend.py)
+[![Riseup suite](https://img.shields.io/badge/Riseup%20suite-28%2F28-2ea043?style=flat-square)](tests/t107_riseup_backend.py)
 [![Chaos](https://img.shields.io/badge/chaos-8%2F8%20recovered-2ea043?style=flat-square)](tests/chaos.sh)
 [![Backends](https://img.shields.io/badge/backends-WARP%20%2B%20Psiphon%20%2B%20Riseup-8957e5?style=flat-square)](#how-the-three-engine-ladder-works)
 [![Dependencies](https://img.shields.io/badge/dependencies-Python%203.8%2B%20stdlib%20only%20%C2%B7%20zero%20pip-0b7285?style=flat-square)](#requirements)
@@ -610,7 +610,7 @@ JSON it writes is uploaded as a workflow artifact and copied into
 | Suite | Result |
 | --- | --- |
 | Offline suite (`tests/run_tests.sh --offline`) | **96 passed / 0 failed / 6 skipped** |
-| Riseup backend (`tests/t107_riseup_backend.py`) | **26/26 passing** as root on a disposable runner; without root, the 18 unprivileged cases pass and the 8 root-only cases skip |
+| Riseup backend (`tests/t107_riseup_backend.py`) | **28/28 passing** as root on a disposable runner; without root, the 20 unprivileged cases pass and the 8 root-only cases skip |
 | Riseup userspace helper (`tests/t108_riseup_proxy_helper.py`) | **19/19 passing**: profile mapping, strict-TLS patch, build policy, checksum-pinned prebuilt, Go unit tests |
 | Chaos (`tests/chaos.sh`) | **8/8 scenarios recovered** |
 | `opencode-free-pi` Node suite | **90/90 passing** |
@@ -619,12 +619,14 @@ JSON it writes is uploaded as a workflow artifact and copied into
 
 The 6 skipped offline tests are destructive real-WARP tests. The 429 test uses
 the existing fake `ouc` integration, so it proves the bridge's rotation/retry
-contract without consuming real free-tier quota. The 2.7.1 run repeated all of
+contract without consuming real free-tier quota. The 2.7.2 run repeated all of
 these on a fresh disposable Codespace, then deleted it. The integration check
-used `setup-ouc-user.sh --install-only` from `opencode-free-pi` 2.11.4 against
-this tree; the 2.6.x combined patch is skipped because 2.7.x already applies
-the wait budget, while the Psiphon-pinned fallback and server-list patches are
-still required and were verified.
+used `setup-ouc-user.sh` from `opencode-free-pi` 2.11.5 against this tree as an
+unprivileged user: it applied the Psiphon-pinned fallback and server-list
+patches to OUC 2.7.2, built the Riseup helper, started Psiphon in proxy mode,
+and completed a no-root `ouc hop --backend riseup` to a Riseup exit. The
+disposable live check also confirmed the pushed DNS resolver and a rejected
+wrong CA.
 
 ### Riseup qualification
 

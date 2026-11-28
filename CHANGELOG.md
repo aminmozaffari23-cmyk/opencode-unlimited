@@ -37,12 +37,11 @@
   name is rejected. Go verifies the chain, the certificate name, and the
   validity window before sing-openvpn's additional OpenVPN checks run. There is
   no fail-open path.
-* Live qualification on a disposable Codespace with no root and no TUN: the
-  tunnel established to `51.159.197.108:1194`, SOCKS5 returned the Riseup exit
-  `51.159.198.48` while the host's direct egress was
-  `2a09:bac1:76c0:830::2e9:a7`, DNS resolved through the pushed `10.42.0.1`,
-  and a wrong CA was rejected with `x509: certificate signed by unknown
-  authority`.
+* Live qualification on a fresh disposable Codespace with no root and no TUN:
+  the tunnel established to the Riseup gateway, SOCKS5 returned the Riseup
+  exit `51.159.198.48` while the host's direct egress was `51.143.4.82`, DNS
+  resolved through the pushed `10.42.0.1`, and a wrong CA was rejected with
+  `x509: certificate signed by unknown authority` without carrying traffic.
 * sing-box and sing-openvpn are GPL-3.0-or-later; `NOTICE` records the pins,
   the source offer, and sing-box's name/association clause. The launcher is
   named `ouc-riseup-proxy` and does not present itself as sing-box.
@@ -61,7 +60,7 @@
 ### Tests
 
 * Offline suite: see `TEST_RESULTS.md` for the exact count from the disposable
-  Codespace. `t107`: 26 tests (18 unprivileged, 8 root-only). `t108`: 19 tests.
+  Codespace. `t107`: 28 tests (20 unprivileged, 8 root-only). `t108`: 19 tests.
 * The `opencode-free-pi` proxy-mode integration is re-run against this tree;
   see `README.md` and `TEST_RESULTS.md`.
 

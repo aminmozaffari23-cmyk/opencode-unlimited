@@ -1,5 +1,70 @@
 # TEST_RESULTS.md — current qualification and historical releases
 
+## v2.7.2 — Bundled strict-TLS Riseup userspace proxy
+
+Code commits `44973be` and `08e6cd4`; measurements from a fresh disposable
+GitHub Codespace on 2026-11-28. The Codespace was deleted after the run. No
+credentials, private keys, or tokens were written to the repository or logs.
+
+### Offline suite
+
+```
+OUC_TEST_DISPOSABLE_HOST=1 sudo -E bash tests/run_tests.sh --offline
+→ 96 passed / 0 failed / 6 skipped
+```
+
+The 6 skips are destructive real-WARP tests excluded from the offline run.
+`tests/t107_riseup_backend.py` contributes 28 passing tests as root (20
+unprivileged, 8 root-only), including the post-exec sing-box PID, orphan
+cleanup, the bundled helper's cached `--check`, and the derived TLS name in
+status. `tests/t108_riseup_proxy_helper.py` contributes 19 tests: profile
+mapping, strict-TLS patch invariants, the `with_openvpn` self-check, the Go
+unit tests, and the checksum-pinned prebuilt path. The suite scrubs inherited
+proxy variables first, so a shell that already has OUC's bridge exported cannot
+turn a tunnel-mode launch-env assertion into a false failure.
+
+### Live userspace hop
+
+Built from the pinned sources with `helpers/riseup-proxy/build.sh` and run with
+no root and no `/dev/net/tun`:
+
+```
+helper --check                    → tags: with_openvpn
+direct egress                     → 51.143.4.82
+SOCKS5 egress                     → 51.159.198.48 (Riseup)
+proxied HTTPS                     → 200
+DNS                               → exchanged through the pushed 10.42.0.1
+wrong CA                          → x509: certificate signed by unknown authority
+wrong-CA SOCKS5 request           → failed closed; no direct fallback
+```
+
+The tunnel established to the Riseup gateway over UDP with strict certificate
+verification. The direct address never appeared in the proxied response, and
+the bad-CA profile carried no traffic at all.
+
+### opencode-free-pi integration
+
+```
+npm run check                         → OK
+npm test                              → 90 passed / 0 failed
+node --test test/bridge.test.mjs      → 9 passed / 0 failed
+setup-ouc-user.sh                     → installed OUC 2.7.2 as uid 1000,
+                                        built the Riseup helper, applied the
+                                        Psiphon 2.7.x patches, started Psiphon
+                                        proxy egress 142.93.191.247 (direct
+                                        51.143.4.82)
+ouc hop --backend riseup              → rotated in 4.5s to 51.159.198.48
+                                        with no root and no TUN
+ouc status                            → active_backend riseup, TLS name
+                                        vpn02-par, generated config 0600
+```
+
+The unprivileged installer kept Psiphon as the pinned backend, copied the
+helper under `~/.local/share/opencode-unlimited/helpers/riseup-proxy`, and
+defaulted `OUC_RISEUP_MODE=proxy` on the no-root host. The `status` crash found
+by this run (the helper availability cache was initialized on `Config` instead
+of `Riseup`) was fixed in `08e6cd4` and is covered by `t107`.
+
 ## v2.7.1 — Riseup proxy mode
 
 Code commit `a7993cc`; measurements from a disposable GitHub Codespace on

@@ -3315,6 +3315,17 @@ class Riseup:
             return self.cfg.riseup_proxy_bin or ""
         return self.cfg.riseup_bin or ""
 
+    def tls_name(self, gateway: str = "") -> str:
+        """The effective certificate name written into the profile.
+
+        Riseup's gateway certificate is issued for the short node name
+        (`vpn02-par`), not the public DNS name. An explicit override wins; the
+        fallback matches `config_text`, so status and the generated profile
+        cannot disagree.
+        """
+        return (self.cfg.riseup_tls_server_name
+                or (gateway or self.cfg.riseup_gateway or "").split(".")[0])
+
     def engine_name(self) -> str:
         if self.cfg.riseup_mode == "proxy":
             return (os.path.basename(self.cfg.riseup_proxy_bin or "")
@@ -3606,8 +3617,7 @@ class Riseup:
             # The helper uses this as tls.server_name, so Go verifies the chain
             # and the certificate name instead of falling back to unverified
             # TLS. OUC_RISEUP_TLS_SERVER_NAME overrides the derived name.
-            tls_name = (self.cfg.riseup_tls_server_name
-                        or (gw.get("host") or "").split(".")[0])
+            tls_name = self.tls_name(gw.get("host") or "")
             if tls_name:
                 lines.append(f"# ouc-tls-server-name {tls_name}")
         lines += ["ping 10", "ping-restart 60"]
@@ -3894,7 +3904,7 @@ class Riseup:
         return {"available": ok, "binary": detail if ok else "",
                 "mode": self.cfg.riseup_mode,
                 "proxy_bin": self.cfg.riseup_proxy_bin,
-                "tls_server_name": self.cfg.riseup_tls_server_name,
+                "tls_server_name": self.tls_name(),
                 "missing": "" if ok else detail,
                 "running": bool(self.pid()), "pid": self.pid(),
                 "tun": "" if proxy else self.cfg.riseup_iface,
@@ -6793,7 +6803,8 @@ def backend_report(cfg: Config, state: "State | None" = None) -> dict:
                    "bin": (cfg.riseup_proxy_bin
                            if cfg.riseup_mode == "proxy" else cfg.riseup_bin),
                    "proxy_bin": cfg.riseup_proxy_bin,
-                   "tls_server_name": cfg.riseup_tls_server_name,
+                   "tls_server_name": riseup.tls_name(
+                       st.get("riseup_gateway") or ""),
                    "running": bool(riseup.pid()),
                    "pid": riseup.pid(),
                    "relay_pid": riseup.relay_pid(),

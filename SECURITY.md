@@ -221,10 +221,11 @@ Explicitly, verified by tests:
   operator-supplied binary is left in place on uninstall);
 - removes the bundled Riseup helper with its library directory, but never
   deletes an operator-supplied `OUC_RISEUP_PROXY_BIN` outside that tree;
-- never sends telemetry. The only outbound connections are `warp-cli` to
-  Cloudflare, `psiphon-tunnel-core` to Psiphon's relays, and the egress probe
-  (`https://api64.ipify.org` by default, changeable with `OUC_PROBE_URL` or
-  replaceable by your own command with `OUC_PROBE_CMD`).
+- never sends telemetry. Outbound connections are `warp-cli` to Cloudflare,
+  `psiphon-tunnel-core` to Psiphon's relays, the Riseup service document and
+  gateway (host-mode OpenVPN or the bundled sing-box helper), and the egress
+  probe (`https://api64.ipify.org` by default, changeable with `OUC_PROBE_URL`
+  or replaceable by your own command with `OUC_PROBE_CMD`).
 
 ## 6. Data written
 
