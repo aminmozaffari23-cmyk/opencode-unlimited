@@ -551,13 +551,20 @@ JSON it writes is uploaded as a workflow artifact and copied into
 | Suite | Result |
 | --- | --- |
 | Offline suite (`tests/run_tests.sh --offline`) | **95 passed / 0 failed / 6 skipped** |
-| Riseup backend (`tests/t107_riseup_backend.py`) | **22/22 passing** (14 run unprivileged, 8 root-only) |
+| Riseup backend (`tests/t107_riseup_backend.py`) | **22/22 passing** as root on a disposable runner; the 14 unprivileged cases also pass without root |
 | Chaos (`tests/chaos.sh`) | **8/8 scenarios recovered** |
+| `opencode-free-pi` Node suite | **90/90 passing** |
 | `opencode-free-pi` bridge tests | **9/9 passing**, including free-tier 429 rotation/retry |
+| `opencode-free-pi` unprivileged installer | applied both Psiphon patches to `ouc.py` 2.7.1 and compiled |
 
 The 6 skipped offline tests are destructive real-WARP tests. The 429 test uses
 the existing fake `ouc` integration, so it proves the bridge's rotation/retry
-contract without consuming real free-tier quota.
+contract without consuming real free-tier quota. The 2.7.1 run repeated all of
+these on a fresh disposable Codespace, then deleted it. The integration check
+used `setup-ouc-user.sh --install-only` from `opencode-free-pi` 2.11.4 against
+this tree; the 2.6.x combined patch is skipped because 2.7.x already applies
+the wait budget, while the Psiphon-pinned fallback and server-list patches are
+still required and were verified.
 
 ### Riseup qualification
 

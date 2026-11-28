@@ -1,4 +1,4 @@
-# UNINSTALL.md — opencode-unlimited 2.7.0
+# UNINSTALL.md — opencode-unlimited 2.7.1
 
 Removal is designed to be complete **and** to leave your network working.
 The automated test `t21_uninstall_complete` checks every path below, and
@@ -12,7 +12,7 @@ afterwards (`egress=2a09:bac1:76e0:dba8::2e9:1f`, zero firewall rules left).
 ## 1. Normal removal
 
 ```bash
-cd opencode-unlimited-2.7.0
+cd opencode-unlimited-2.7.1
 sudo bash uninstall.sh          # or: sudo bash install.sh --uninstall
 ```
 

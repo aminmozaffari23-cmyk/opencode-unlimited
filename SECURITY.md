@@ -3,8 +3,9 @@
 > Triple-engine build: WARP (primary) + Psiphon (automatic fallback) + optional
 > Riseup (third rung). Riseup **TUN mode** requires OpenVPN, root, and
 > `/dev/net/tun`. Riseup **proxy mode** delegates to an operator-supplied
-> userspace helper and needs no TUN; no helper is bundled. Both tunnel mode and
-> proxy mode are qualified — see `TEST_RESULTS.md` and the
+> userspace helper and needs no TUN; no helper is bundled. Tunnel mode is
+> qualified live; proxy mode is qualified offline with a fake helper and has
+> no production userspace engine to qualify. See `TEST_RESULTS.md` and the
 > live evidence in `tests/lab3/evidence/43736082698/` (18/18 core + 6/6 chaos
 > checks on a fresh root runner). Read [BEGINNER_GUIDE.md](BEGINNER_GUIDE.md)
 > for the plain-English walkthrough. The agent guardrails are not a security
