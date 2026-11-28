@@ -81,11 +81,13 @@ ouc-riseup-proxy --config <openvpn.conf> --listen <host:port> --dns <server>
 ```
 
 It runs in the foreground, binds the SOCKS5 listener, and stays alive until it
-receives a signal. `--check` validates that an adjacent `sing-box` binary is
-runnable and reports the `with_openvpn` build tag; a default sing-box build is
-rejected before a hop. `--print-config` prints the generated sing-box JSON
-without starting anything. `OUC_SING_BOX_BIN` or `SING_BOX_BIN` can point at a
-different sing-box binary; by default the helper looks next to itself.
+receives a signal. If the tunnel fails, sing-box retries while proxied
+connections fail closed; there is no direct fallback. `--check` validates that
+an adjacent `sing-box` binary is runnable and reports the `with_openvpn` build
+tag; a default sing-box build is rejected before a hop. `--print-config` prints
+the generated sing-box JSON without starting anything. `OUC_SING_BOX_BIN` or
+`SING_BOX_BIN` can point at a different sing-box binary; by default the helper
+looks next to itself.
 
 The generated configuration:
 

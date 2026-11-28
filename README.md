@@ -9,7 +9,7 @@ session to Psiphon. When Psiphon's regions are spent, hand it to Riseup —
 automatically, verified, and without the conversation starting over.
 
 [![Version](https://img.shields.io/badge/version-2.7.2-1f6feb?style=flat-square)](CHANGELOG.md)
-[![Offline suite](https://img.shields.io/badge/offline%20suite-95%20passed%20%7C%200%20failed-2ea043?style=flat-square)](tests/run_tests.sh)
+[![Offline suite](https://img.shields.io/badge/offline%20suite-96%20passed%20%7C%200%20failed-2ea043?style=flat-square)](tests/run_tests.sh)
 [![Riseup suite](https://img.shields.io/badge/Riseup%20suite-26%2F26-2ea043?style=flat-square)](tests/t107_riseup_backend.py)
 [![Chaos](https://img.shields.io/badge/chaos-8%2F8%20recovered-2ea043?style=flat-square)](tests/chaos.sh)
 [![Backends](https://img.shields.io/badge/backends-WARP%20%2B%20Psiphon%20%2B%20Riseup-8957e5?style=flat-square)](#how-the-three-engine-ladder-works)
@@ -291,9 +291,11 @@ The helper contract is:
 - Bind a SOCKS5 listener on `--listen` and send all proxied traffic through the
   tunnel. The bundled helper uses the DNS resolver pushed by the gateway; the
   `--dns` value is only a hint for external helpers.
-- Stay in the foreground, log to stdout/stderr, and exit non-zero when the
-  tunnel drops. `ouc` supervises the process, rotates it on failure, and
-  refuses to trust a SOCKS port owned by a different PID.
+- Stay in the foreground and log to stdout/stderr. A failed tunnel must never
+  fall back to direct egress: sing-box keeps the SOCKS listener open while it
+  retries, so proxied connections fail closed until the tunnel recovers.
+  `ouc` supervises the process, rotates it on exit, and refuses to trust a
+  SOCKS port owned by a different PID.
 
 In proxy mode `ouc` skips the `riseup-socks` relay (the helper owns the SOCKS
 port), performs no root check for the Riseup engine, and uses the owner-scoped
@@ -607,13 +609,13 @@ JSON it writes is uploaded as a workflow artifact and copied into
 
 | Suite | Result |
 | --- | --- |
-| Offline suite (`tests/run_tests.sh --offline`) | **95 passed / 0 failed / 6 skipped** |
+| Offline suite (`tests/run_tests.sh --offline`) | **96 passed / 0 failed / 6 skipped** |
 | Riseup backend (`tests/t107_riseup_backend.py`) | **26/26 passing** as root on a disposable runner; without root, the 18 unprivileged cases pass and the 8 root-only cases skip |
 | Riseup userspace helper (`tests/t108_riseup_proxy_helper.py`) | **19/19 passing**: profile mapping, strict-TLS patch, build policy, checksum-pinned prebuilt, Go unit tests |
 | Chaos (`tests/chaos.sh`) | **8/8 scenarios recovered** |
 | `opencode-free-pi` Node suite | **90/90 passing** |
 | `opencode-free-pi` bridge tests | **9/9 passing**, including free-tier 429 rotation/retry |
-| `opencode-free-pi` unprivileged installer | applied both Psiphon patches to `ouc.py` 2.7.1 and compiled |
+| `opencode-free-pi` unprivileged installer | applied both Psiphon patches to `ouc.py` 2.7.2, carried the Riseup helper source, and built it with Go |
 
 The 6 skipped offline tests are destructive real-WARP tests. The 429 test uses
 the existing fake `ouc` integration, so it proves the bridge's rotation/retry

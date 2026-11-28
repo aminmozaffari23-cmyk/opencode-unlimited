@@ -36,18 +36,24 @@ def go_bin() -> str:
 
 
 def run(argv, **kwargs):
+    # The suite may run as root; keep Go's build cache out of the login user's
+    # home so a later unprivileged build can still write to it.
+    env = kwargs.pop("env", None) or dict(os.environ)
+    env.setdefault("GOCACHE",
+                   str(Path(tempfile.gettempdir()) / "ouc-t108-gocache"))
     return subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, **kwargs)
+                          text=True, env=env, **kwargs)
 
 
 def write_profile(directory: Path, remote: str, extra: str = "") -> Path:
+    # Deliberately invalid placeholders; the helper only checks the PEM markers.
     (directory / "ca.crt").write_text(
-        "-----BEGIN CERTIFICATE-----\nMIIBfake-ca\n"
+        "-----BEGIN CERTIFICATE-----\nplaceholder-not-a-real-ca\n"
         "-----END CERTIFICATE-----\n")
     (directory / "client.pem").write_text(
-        "-----BEGIN CERTIFICATE-----\nMIIBfake-cert\n"
+        "-----BEGIN CERTIFICATE-----\nplaceholder-not-a-real-cert\n"
         "-----END CERTIFICATE-----\n"
-        "-----BEGIN PRIVATE KEY-----\nMIIBfake-key\n"
+        "-----BEGIN PRIVATE KEY-----\nplaceholder-not-a-real-key\n"
         "-----END PRIVATE KEY-----\n")
     profile = directory / "openvpn.conf"
     profile.write_text("\n".join([

@@ -452,7 +452,6 @@ class Config:
         self.riseup_tls_server_name = (
             os.environ.get("OUC_RISEUP_TLS_SERVER_NAME")
             or disk.get("riseup_tls_server_name") or "")
-        self._riseup_proxy_check = None
         self.riseup_dir = os.path.join(self.state_dir, "riseup")
         self.riseup_config = os.path.join(self.riseup_dir, "openvpn.conf")
         self.riseup_ca = os.path.join(self.riseup_dir, "ca.crt")
@@ -3308,6 +3307,7 @@ class Riseup:
         self.cfg = cfg
         self.log = log if log is not None else (lambda *a, **k: None)
         self._eip: dict | None = None
+        self._riseup_proxy_check: tuple | None = None
 
     def engine_bin(self) -> str:
         """The process that owns the tunnel: openvpn or the userspace helper."""

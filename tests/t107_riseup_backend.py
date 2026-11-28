@@ -330,6 +330,20 @@ class RiseupDocuments(unittest.TestCase):
         self.assertTrue(ok, detail)
         self.assertEqual(detail, str(helper))
 
+    def test_builtin_helper_check_is_cached_and_initialized(self):
+        # The bundled launcher is checked once per mtime; constructing a fresh
+        # Riseup and calling available() twice must not trip over a cache
+        # attribute that belongs to the Riseup object, not Config.
+        helper = self.root / "ouc-riseup-proxy"
+        helper.write_text("#!/bin/sh\nexit 0\n")
+        helper.chmod(0o755)
+        self.cfg.riseup_mode = "proxy"
+        self.cfg.riseup_proxy_bin = str(helper)
+        for _ in range(2):
+            ok, detail = self.rs.available()
+            self.assertTrue(ok, detail)
+            self.assertEqual(detail, str(helper))
+
     def test_unknown_mode_fails_closed(self):
         self.cfg.riseup_mode = "proxyy"
         self.cfg.riseup_mode_error = (
