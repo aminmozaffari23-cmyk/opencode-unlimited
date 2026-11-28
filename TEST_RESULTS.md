@@ -1,5 +1,44 @@
 # TEST_RESULTS.md — current qualification and historical releases
 
+## v2.7.1 — Riseup proxy mode
+
+Code commit `a7993cc`; measurements from a disposable GitHub Codespace on
+2026-11-28. The Codespace was deleted after the run. No credentials were
+written to the repository or logs.
+
+### Offline suite
+
+```
+OUC_TEST_DISPOSABLE_HOST=1 sudo -E bash tests/run_tests.sh --offline
+→ 95 passed / 0 failed / 6 skipped
+```
+
+The 6 skips are destructive real-WARP tests excluded from the offline run.
+`tests/t107_riseup_backend.py` contributes 23 passing tests as root. Without
+root, 15 pass and the 8 root-only cases skip. The unprivileged set includes a
+portable user-level supervisor started with no sudo, a full
+`ouc hop --backend riseup` through the fake userspace helper, and a clean stop.
+When the suite itself runs as root, that case demotes its child to the
+checkout owner so it still exercises the no-root path.
+
+### Chaos and integration
+
+```
+bash tests/chaos.sh                 → 8/8 scenarios recovered
+opencode-free-pi npm test           → 90 passed / 0 failed
+node --test test/bridge.test.mjs    → 9 passed / 0 failed
+setup-ouc-user.sh --install-only    → applied the Psiphon-pinned and
+                                      server-list patches to ouc.py 2.7.1
+```
+
+### Scope
+
+Proxy mode is qualified offline with a fake helper. It has not been qualified
+against a production userspace engine because none is bundled: the tested
+prototype fails open on TLS verification. No new live Riseup hop was run for
+2.7.1; the live TUN measurement below is from 2.7.0, and the 2.7.1 TUN path is
+covered offline by the root `t107` cases.
+
 ## v2.7.0 — Riseup third backend and rotation/bridge hardening
 
 Code commit `519031e`; measurements from a disposable GitHub Codespace on
