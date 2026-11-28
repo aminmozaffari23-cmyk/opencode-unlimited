@@ -35,6 +35,38 @@ try:
 except Exception:
     active = "warp"
 
+if active == "riseup":
+    path = os.environ.get("FAKE_RISEUP_STATE", "")
+    if not inside(path):
+        sys.exit(93)
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except Exception:
+        data = {}
+    gateway = ""
+    try:
+        with open(os.path.join(state_dir, "state.json")) as fh:
+            gateway = (json.load(fh) or {}).get("riseup_gateway") or ""
+    except Exception:
+        gateway = ""
+    by_gateway = data.get("by_gateway") or {}
+    if gateway and gateway in by_gateway:
+        print(by_gateway[gateway])
+        sys.exit(0)
+    ips = data.get("ips") or []
+    if not ips:
+        print("")
+        sys.exit(0)
+    index = int(data.get("index", 0))
+    print(ips[index % len(ips)])
+    data["index"] = index + 1
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(data, fh)
+    os.replace(tmp, path)
+    sys.exit(0)
+
 if active == "psiphon":
     path = os.environ.get("FAKE_PSIPHON_STATE", "")
     if not inside(path):

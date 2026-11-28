@@ -85,6 +85,11 @@ def main() -> int:
             "socks_port": cfg.get("LocalSocksProxyPort"),
             "data_root": cfg.get("DataRootDirectory") or cfg.get("DataStoreDirectory"),
             "sponsor": sponsor, "bootstrap_ok": not broken,
+            "establish_timeout": cfg.get("EstablishTunnelTimeoutSeconds"),
+            "proxy_env": {k: os.environ.get(k) for k in
+                          ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                           "http_proxy", "https_proxy", "all_proxy")
+                          if os.environ.get(k)},
             "pid": os.getpid()})
     if broken:
         print(json.dumps({"noticeType": "Error", "data": {

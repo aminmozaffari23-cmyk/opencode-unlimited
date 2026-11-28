@@ -153,6 +153,56 @@ sb(){ # fresh sandbox for one test
   export FAKE_PSIPHON_STATE="$T/psiphon.json"
   printf '{"ips":["74.208.85.35","172.105.246.108","172.238.125.192"],"index":0}\n' \
     > "$FAKE_PSIPHON_STATE"
+  # The third rung is always wired to explicit fakes too. A test that never
+  # selects Riseup still cannot reach a real openvpn or a real provider API.
+  export OUC_RISEUP_BIN="$HELPER/fake_openvpn.py"
+  export OUC_RISEUP_SOCKS_BIN="$HELPER/fake_riseup_relay.py"
+  export FAKE_OPENVPN_LOG="$T/openvpn.log"
+  export FAKE_RISEUP_RELAY_LOG="$T/riseup-relay.log"
+  export FAKE_RISEUP_STATE="$T/riseup.json"
+  export OUC_RISEUP_EIP_FILE="$T/riseup-eip.json"
+  export OUC_RISEUP_CERT_FILE="$T/riseup-cert.pem"
+  export OUC_RISEUP_CA_FILE="$T/riseup-ca.crt"
+  export OUC_RISEUP_IFACE=ouc-riseup
+  export OUC_RISEUP_TUN_IP=10.41.0.14
+  export OUC_RISEUP_SKIP_TUN_CHECK=1
+  export OUC_RISEUP_START_WAIT=5
+  export OUC_RISEUP_SOCKS_HOST=127.0.0.1
+  export OUC_RISEUP_SOCKS_PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+  export OUC_RISEUP_HTTP_PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+  python3 - "$T" <<'PY'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+eip = {"gateways": [
+    {"host": "vpn01.riseup.test", "ip_address": "203.0.113.11",
+     "location": "Paris", "capabilities": {"transport": [
+        {"type": "openvpn", "protocols": ["tcp"], "ports": ["80", "443"]}]}},
+    {"host": "vpn02.riseup.test", "ip_address": "203.0.113.12",
+     "location": "Amsterdam", "capabilities": {"transport": [
+        {"type": "openvpn", "protocols": ["udp", "tcp"],
+         "ports": ["1194", "53"]}]}},
+    {"host": "vpn03.riseup.test", "ip_address": "203.0.113.13",
+     "location": "Montreal", "capabilities": {"transport": [
+        {"type": "openvpn", "protocols": ["tcp"], "ports": ["443"]}]}},
+    {"host": "vpn04.riseup.test", "ip_address": "203.0.113.14",
+     "location": "Seattle", "capabilities": {"transport": [
+        {"type": "openvpn", "protocols": ["udp"], "ports": ["1194"]}]}},
+]}
+(root / "riseup-eip.json").write_text(json.dumps(eip))
+(root / "riseup-cert.pem").write_text(
+    "-----BEGIN CERTIFICATE-----\nZmFrZS1yaXNldXAtY2VydA==\n-----END CERTIFICATE-----\n"
+    "-----BEGIN RSA PRIVATE KEY-----\nZmFrZS1yaXNldXAta2V5\n-----END RSA PRIVATE KEY-----\n")
+(root / "riseup-ca.crt").write_text(
+    "-----BEGIN CERTIFICATE-----\nZmFrZS1yaXNldXAtY2E=\n-----END CERTIFICATE-----\n")
+(root / "riseup.json").write_text(json.dumps({
+    "by_gateway": {"vpn01.riseup.test": "203.0.113.101",
+                   "vpn02.riseup.test": "203.0.113.102",
+                   "vpn03.riseup.test": "203.0.113.103",
+                   "vpn04.riseup.test": "203.0.113.104"},
+    "ips": ["203.0.113.101", "203.0.113.102", "203.0.113.103",
+            "203.0.113.104"], "index": 0}))
+PY
   export OUC_IGNORE_TUN_CHECK=1
   export FAKE_WARP_MIN_SETTLE=$mn_settle
   export OUC_CONNECT_WAIT=6 OUC_EGRESS_WAIT=6
@@ -168,7 +218,11 @@ sb(){ # fresh sandbox for one test
         OUC_RATE_LIMIT_BACKOFF OUC_AGENT_LOCK OUC_V2_FIXTURE \
         OUC_BACKEND_MODE OUC_WARP_FALLBACK_THRESHOLD OUC_PSIPHON_REGIONS \
         OUC_PSIPHON_SOCKS_PORT OUC_PSIPHON_START_WAIT OUC_HOST_DIRECT_IP \
-        FAKE_PSIPHON_FAIL FAKE_PSIPHON_NO_NOTICE FAKE_SOCKS_LOG 2>/dev/null || true
+        OUC_RISEUP_GATEWAY OUC_RISEUP_REGION OUC_RISEUP_DNS \
+        OUC_RISEUP_REFRESH OUC_RISEUP_SOCKS_HOST \
+        FAKE_PSIPHON_FAIL FAKE_PSIPHON_NO_NOTICE FAKE_SOCKS_LOG \
+        FAKE_OPENVPN_FAIL FAKE_OPENVPN_CONFIG_FAIL \
+        FAKE_RISEUP_RELAY_FAIL 2>/dev/null || true
   # Tunnel-mode behaviour (pin, kill-switch, supervisor repair) must be testable
   # on any host — including a Codespace, where CODESPACES=true would otherwise
   # select proxy mode and turn those tests into false failures. Proxy tests
@@ -3447,7 +3501,8 @@ print(f"TURN1 {'ok' if ok1 else 'FAIL'}", flush=True)
 # background rotation: flip the active backend to Psiphon, TUI stays open
 import json
 with open(os.path.join(os.environ["OUC_STATE_DIR"], "state.json"), "w") as fh:
-    json.dump({"active_backend": "psiphon", "active_socks_port": 14022}, fh)
+    json.dump({"active_backend": "psiphon", "active_socks_port": 14022,
+               "route_generation": 1}, fh)
 time.sleep(2)  # let the bridge watcher drain the pooled WARP tunnel
 print(f"TUI_ALIVE {proc.poll() is None}", flush=True)
 os.write(master, b"turn2\n")
@@ -3462,15 +3517,37 @@ time.sleep(1)
 peer.sendall(b"epoch2-stays\n")
 print("EPOCH2_INTACT", peer.recv(128) == b"epoch2-stays\n", flush=True)
 peer.close()
-# Same port, different verified exit and hop count: the old pooled tunnel
-# must be closed even though active_socks_port did not change.
+# Same port, different verified exit: a route_generation bump must close the
+# old pooled tunnel even though active_socks_port did not change.
 with open(os.path.join(os.environ["OUC_STATE_DIR"], "state.json"), "w") as fh:
     json.dump({"active_backend": "psiphon", "active_socks_port": 14022,
-               "hops": 1, "current": "192.0.2.42"}, fh)
+               "route_generation": 2, "hops": 1, "current": "192.0.2.42"}, fh)
 time.sleep(1)
 os.write(master, b"turn3\n")
 ok3 = read_until("RENDERED:turn3")
 print(f"TURN3 {'ok' if ok3 else 'FAIL'}", flush=True)
+# A mere address/hop refresh is not a route change: an epoch-2 tunnel must
+# survive it, then die when route_generation really moves.
+peer = socket.create_connection(("127.0.0.1", int(lport)), timeout=5)
+peer.sendall(f"CONNECT 127.0.0.1:{target} HTTP/1.1\r\nHost: 127.0.0.1:{target}\r\n\r\n".encode())
+assert b"200" in peer.recv(200)
+with open(os.path.join(os.environ["OUC_STATE_DIR"], "state.json"), "w") as fh:
+    json.dump({"active_backend": "psiphon", "active_socks_port": 14022,
+               "route_generation": 2, "hops": 2, "current": "192.0.2.99"}, fh)
+time.sleep(1)
+peer.sendall(b"hops-only-stays\n")
+print("HOPS_ONLY_INTACT", peer.recv(128) == b"hops-only-stays\n", flush=True)
+with open(os.path.join(os.environ["OUC_STATE_DIR"], "state.json"), "w") as fh:
+    json.dump({"active_backend": "psiphon", "active_socks_port": 14022,
+               "route_generation": 3, "hops": 3, "current": "192.0.2.100"}, fh)
+time.sleep(1)
+try:
+    peer.sendall(b"gen3-must-drain\n")
+    drained = peer.recv(128) == b""
+except OSError:
+    drained = True
+print("GEN3_DRAINED", drained, flush=True)
+peer.close()
 print(f"TUI_PID_AFTER {proc.pid} alive={proc.poll() is None}", flush=True)
 try:
     proc.terminate()
@@ -3496,8 +3573,12 @@ PY
         "$(grep -c 'EPOCH2_INTACT True' "$T/pty.out")" "1"
   check "same-port rotation reconnects the same TUI" \
         "$(grep -c 'TURN3 ok' "$T/pty.out")" "1"
-  check "both cross-port and same-port changes drained old tunnels" \
-        "$(grep -c 'drained .* stale route connection' "$OUC_STATE_DIR/ouc.log")" "2"
+  check "a hops/current-only refresh does not drain a live tunnel" \
+        "$(grep -c 'HOPS_ONLY_INTACT True' "$T/pty.out")" "1"
+  check "a real route_generation bump drains the same-port tunnel" \
+        "$(grep -c 'GEN3_DRAINED True' "$T/pty.out")" "1"
+  check "cross-port, same-port and generation changes drained old tunnels" \
+        "$(grep -c 'drained .* stale route connection' "$OUC_STATE_DIR/ouc.log")" "3"
   check "the TUI process never exited (same PID, still alive)" \
         "$(grep -c 'TUI_ALIVE True' "$T/pty.out")" "1"
   check "no traceback from the TUI harness" \
@@ -3515,8 +3596,8 @@ try:
                    and c['epoch'] == d['old_epoch'] for c in conns) and any(
             c['client_addr'] == d['client_addr'] and c['drained']
             and c['bytes_up'] > 0 and c['bytes_down'] > 0 for c in closes)
-    cross = any(d['socks_port'] == 14021 and d['new_epoch'][2] == 14022 and matched(d) for d in drains)
-    same = any(d['socks_port'] == 14022 and d['new_epoch'][2] == 14022 and matched(d) for d in drains)
+    cross = any(d['socks_port'] == 14021 and d['new_epoch'][3] == 14022 and matched(d) for d in drains)
+    same = any(d['socks_port'] == 14022 and d['new_epoch'][3] == 14022 and matched(d) for d in drains)
     print('yes' if cross and same else 'no')
 except (OSError, ValueError, KeyError, TypeError):
     print('no')
@@ -3554,6 +3635,12 @@ t106_fault_injection_and_mixed_concurrency(){
   finish "t106.log"
 }
 
+t107_riseup_backend(){
+  begin "offline Riseup gateway, rotation, relay and failure recovery"
+  python3 "$ROOT/tests/t107_riseup_backend.py" > "$LOGDIR/t107.log" 2>&1 || A_FAILED=1
+  finish "t107.log"
+}
+
 t105_bridge_log_rotation_and_perms(){
   begin "bridge telemetry rotation, permissions and hostname redaction"
   python3 "$ROOT/tests/t105_bridge_log_rotation_and_perms.py" > "$LOGDIR/t105.log" 2>&1 || A_FAILED=1
@@ -3566,7 +3653,7 @@ t102_psiphon_region_wraparound_cache_bust(){
   finish "t102.log"
 }
 
-ALL_TESTS="t106_fault_injection_and_mixed_concurrency t105_bridge_log_rotation_and_perms t101_psiphon_to_warp_ttl_return t102_psiphon_region_wraparound_cache_bust t103_tui_cli_full_pingpong t104_concurrent_pingpong_monkey_chaos t01_no_advertising_in_tree t02_lane_is_transparent t03_detect_real_message t04_detection_is_idempotent t05_detects_legacy_message t06_cooldown_and_pending t07_blacklist_never_empty t08_rotation_respects_settle t09_retry_with_backoff t10_failure_keeps_internet t11_firewall_restored_on_success t12_disable_killswitch_env t13_portable_lifecycle t14_supervisor_does_the_rotation t15_supervisor_repairs_dead_tunnel t16_log_rotation t17_state_corruption_recovery t18_install_portable t19_install_systemd_unit t20_install_idempotent t21_uninstall_complete t22_doctor t23_blacklist_skips_spent_block t24_fast_path_rotate_keys t25_recycled_block_is_retried t26_verification_gates_success t27_pin_lifecycle t28_verify_command t40_proxy_mode_config t41_proxy_rotation_verified t42_bridge_end_to_end t43_proxy_status_and_doctor t44_proxy_installer t46_run_resumes_after_wall t47_run_without_wall_is_one_call t48_run_stops_after_resume_max t49_resume_command_verifies_then_continues t50_run_can_resume_by_session_id t51_state_lock_shared_by_root_and_user t52_watchdog_restarts_a_dead_supervisor t53_watchdog_notices_a_silent_supervisor t54_only_one_supervisor_ever t55_journal_reconciles_an_interrupted_step t56_journal_survives_corruption t57_conversation_is_recycled t58_second_agent_is_refused t59_rate_limit_never_rotates t60_network_problem_never_rotates t61_rotation_spacing_is_15_to_20_seconds t62_no_caps_on_walls_or_rotations t63_consecutive_failures_stop_the_run t64_default_budgets_are_ten_hours_and_sixty_failures t65_a_stalled_step_is_killed_and_retried t66_live_status_file_stays_fresh t67_final_report_is_honest t68_guardrails_refuse_irreversible_tasks t69_no_reset_wait_anywhere t70_a_new_task_never_inherits_an_old_journal t71_a_touched_key_file_is_not_tampering t72_native_v2_runner_regressions t73_transport_resilience_regressions t74_orphaned_bridge_is_stopped t75_block_normalisation_and_ttl t76_escalation_after_five_warp_failures t77_psiphon_region_round_robin t78_bridge_follows_the_active_backend t79_hop_backend_override t80_tunnel_notice_dialects t81_a_daemons_writeonly_stdin_cannot_break_a_child t82_the_tunnel_outlives_the_command_that_started_it t89_tunnel_to_proxy_guard_transition t83_chaos_corrupt_state_and_stale_locks t84_chaos_process_assassination t85_chaos_port_squatting t86_chaos_concurrent_hop_stampede t87_chaos_blacklist_saturation t88_chaos_cli_monkey t90_auto_resume_waits_for_a_rotation t91_chaos_every_region_walled t92_cold_bootstrap_is_retried_once t93_stop_reaps_an_orphan_tunnel_with_no_pidfile t94_auto_resume_defaults_to_the_verified_model t95_fallback_takes_the_tunnel_down t96_bridge_refuses_a_port_nobody_can_find t97_stop_reaps_an_inflight_rotation t98_installer_psiphon_lifecycle t99_markdown_link_integrity t100_interactive_tui_survives_rotation"
+ALL_TESTS="t107_riseup_backend t106_fault_injection_and_mixed_concurrency t105_bridge_log_rotation_and_perms t101_psiphon_to_warp_ttl_return t102_psiphon_region_wraparound_cache_bust t103_tui_cli_full_pingpong t104_concurrent_pingpong_monkey_chaos t01_no_advertising_in_tree t02_lane_is_transparent t03_detect_real_message t04_detection_is_idempotent t05_detects_legacy_message t06_cooldown_and_pending t07_blacklist_never_empty t08_rotation_respects_settle t09_retry_with_backoff t10_failure_keeps_internet t11_firewall_restored_on_success t12_disable_killswitch_env t13_portable_lifecycle t14_supervisor_does_the_rotation t15_supervisor_repairs_dead_tunnel t16_log_rotation t17_state_corruption_recovery t18_install_portable t19_install_systemd_unit t20_install_idempotent t21_uninstall_complete t22_doctor t23_blacklist_skips_spent_block t24_fast_path_rotate_keys t25_recycled_block_is_retried t26_verification_gates_success t27_pin_lifecycle t28_verify_command t40_proxy_mode_config t41_proxy_rotation_verified t42_bridge_end_to_end t43_proxy_status_and_doctor t44_proxy_installer t46_run_resumes_after_wall t47_run_without_wall_is_one_call t48_run_stops_after_resume_max t49_resume_command_verifies_then_continues t50_run_can_resume_by_session_id t51_state_lock_shared_by_root_and_user t52_watchdog_restarts_a_dead_supervisor t53_watchdog_notices_a_silent_supervisor t54_only_one_supervisor_ever t55_journal_reconciles_an_interrupted_step t56_journal_survives_corruption t57_conversation_is_recycled t58_second_agent_is_refused t59_rate_limit_never_rotates t60_network_problem_never_rotates t61_rotation_spacing_is_15_to_20_seconds t62_no_caps_on_walls_or_rotations t63_consecutive_failures_stop_the_run t64_default_budgets_are_ten_hours_and_sixty_failures t65_a_stalled_step_is_killed_and_retried t66_live_status_file_stays_fresh t67_final_report_is_honest t68_guardrails_refuse_irreversible_tasks t69_no_reset_wait_anywhere t70_a_new_task_never_inherits_an_old_journal t71_a_touched_key_file_is_not_tampering t72_native_v2_runner_regressions t73_transport_resilience_regressions t74_orphaned_bridge_is_stopped t75_block_normalisation_and_ttl t76_escalation_after_five_warp_failures t77_psiphon_region_round_robin t78_bridge_follows_the_active_backend t79_hop_backend_override t80_tunnel_notice_dialects t81_a_daemons_writeonly_stdin_cannot_break_a_child t82_the_tunnel_outlives_the_command_that_started_it t89_tunnel_to_proxy_guard_transition t83_chaos_corrupt_state_and_stale_locks t84_chaos_process_assassination t85_chaos_port_squatting t86_chaos_concurrent_hop_stampede t87_chaos_blacklist_saturation t88_chaos_cli_monkey t90_auto_resume_waits_for_a_rotation t91_chaos_every_region_walled t92_cold_bootstrap_is_retried_once t93_stop_reaps_an_orphan_tunnel_with_no_pidfile t94_auto_resume_defaults_to_the_verified_model t95_fallback_takes_the_tunnel_down t96_bridge_refuses_a_port_nobody_can_find t97_stop_reaps_an_inflight_rotation t98_installer_psiphon_lifecycle t99_markdown_link_integrity t100_interactive_tui_survives_rotation"
 REAL_TESTS="t30_real_install t31_real_auto_rotation t32_real_no_deadlock t33_real_hop t34_real_uninstall t45_real_proxy_rotation"
 TEST_TIMEOUT="${TEST_TIMEOUT:-240}"
 

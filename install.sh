@@ -27,6 +27,7 @@ PSIPHON_BIN_SRC="${OUC_PSIPHON_BIN_SRC:-}"
 WANT_WARP=0
 WANT_OPENCODE=0
 WANT_PSIPHON=2   # 2 = default (install if missing), 1 = explicit, 0 = never
+WANT_OPENVPN=0   # optional third rung: never install unless asked
 FORCE_PORTABLE=0
 FORCE_SYSTEMD=0
 WRAP=0
@@ -44,6 +45,8 @@ for arg in "$@"; do
     --with-opencode)   WANT_OPENCODE=1 ;;
     --with-psiphon)    WANT_PSIPHON=1 ;;
     --without-psiphon) WANT_PSIPHON=0 ;;
+    --with-openvpn)    WANT_OPENVPN=1 ;;
+    --without-openvpn) WANT_OPENVPN=0 ;;
     --portable)        FORCE_PORTABLE=1 ;;
     --systemd)         FORCE_SYSTEMD=1 ;;
     --proxy)           FORCE_PROXY=1 ;;
@@ -63,6 +66,10 @@ usage: install.sh [options]
                      WARP is walled. This is the default: the binary is fetched
                      if it is missing. Use --without-psiphon to skip it.
   --without-psiphon  do not install psiphon-tunnel-core (WARP-only install)
+  --with-openvpn     install the distro's openvpn package so the Riseup third
+                     rung is available. It is optional and never installed by
+                     default.
+  --without-openvpn  do not install openvpn (the default)
   --portable         force no-systemd mode (daemon + pidfile)
   --systemd          force systemd mode (writes the unit even if this machine has
                      no running systemd, e.g. while building a container image)
@@ -254,6 +261,36 @@ else
 fi
 [ -x "$PSIPHON_BIN_PATH" ] && ok "psiphon fallback: ready ($PSIPHON_BIN_PATH)" \
   || warn "psiphon fallback: unavailable — 'ouc doctor' shows the fix"
+# Riseup is the optional third rung and uses the distro's OpenVPN. It is not
+# downloaded or executed by this installer; a missing binary simply means the
+# ladder stops at Psiphon.
+if [ "$WANT_OPENVPN" = 1 ] \
+   && ! command -v openvpn >/dev/null 2>&1 \
+   && [ ! -x /usr/sbin/openvpn ] && [ ! -x /usr/local/sbin/openvpn ]; then
+  say "installing openvpn (Riseup third rung)"
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+      && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openvpn \
+      && ok "openvpn: installed" \
+      || warn "openvpn install failed — Riseup stays unavailable"
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y openvpn && ok "openvpn: installed" \
+      || warn "openvpn install failed — Riseup stays unavailable"
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y openvpn && ok "openvpn: installed" \
+      || warn "openvpn install failed — Riseup stays unavailable"
+  elif command -v apk >/dev/null 2>&1; then
+    apk add --no-cache openvpn && ok "openvpn: installed" \
+      || warn "openvpn install failed — Riseup stays unavailable"
+  else
+    warn "no supported package manager found — install openvpn by hand for Riseup"
+  fi
+fi
+if command -v openvpn >/dev/null 2>&1 || [ -x /usr/sbin/openvpn ] || [ -x /usr/local/sbin/openvpn ]; then
+  ok "riseup fallback: ready ($(command -v openvpn 2>/dev/null || echo /usr/sbin/openvpn))"
+else
+  warn "riseup fallback: unavailable — install openvpn to enable the third backend"
+fi
 
 # ---------------------------------------------------------------- capabilities
 TUN_OK=0; [ -e /dev/net/tun ] && TUN_OK=1
@@ -323,6 +360,8 @@ mkdir -p "$LIB_DIR" "$(dirname "$BIN_PATH")" "$STATE_DIR"
 # (v2.3.1 ownership rules). Create them now so a fresh install never hits a
 # PermissionError on the first `ouc hop --backend psiphon`.
 mkdir -p "$STATE_DIR/psiphon/data"
+# Riseup owns its OpenVPN config, client bundle and logs there too.
+mkdir -p "$STATE_DIR/riseup"
 
 # The daily commands (ouc run / resume / hop / status) run as the *user*, while
 # the supervisor runs as root.  The state directory therefore has to stay
@@ -337,12 +376,12 @@ if [ "$(id -u)" = 0 ]; then
   if [ -n "$_OWNER" ] && [ "$_OWNER" != 0 ] && id -un "$_OWNER" >/dev/null 2>&1; then
     chown "$_OWNER:$_GROUP" "$STATE_DIR" 2>/dev/null || true
     chown -R "$_OWNER:$_GROUP" "$STATE_DIR" 2>/dev/null || true
-    chmod 0755 "$STATE_DIR" "$STATE_DIR/psiphon" "$STATE_DIR/psiphon/data" 2>/dev/null || true
+    chmod 0755 "$STATE_DIR" "$STATE_DIR/psiphon" "$STATE_DIR/psiphon/data" "$STATE_DIR/riseup" 2>/dev/null || true
     ok "state dir owned by $(id -un "$_OWNER") — daily commands work without sudo"
   else
     # installed as real root (not via sudo): keep it usable by everyone who can
     # already read the state, and never leave a lock only root can open.
-    chmod 0755 "$STATE_DIR" "$STATE_DIR/psiphon" "$STATE_DIR/psiphon/data" 2>/dev/null || true
+    chmod 0755 "$STATE_DIR" "$STATE_DIR/psiphon" "$STATE_DIR/psiphon/data" "$STATE_DIR/riseup" 2>/dev/null || true
   fi
 fi
 install -m 0755 "$SRC/ouc.py" "$LIB_DIR/ouc.py" || die "could not copy ouc.py"
