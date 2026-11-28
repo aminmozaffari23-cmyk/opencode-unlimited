@@ -6749,10 +6749,17 @@ def cmd_uninstall(args, cfg: Config, log: Log) -> int:
     print("  stopping riseup fallback tunnel...")
     Riseup(cfg, log).stop()
     if cfg.psiphon_installed_by_ouc:
-        for _bin in (cfg.psiphon_bin,
-                     "/usr/local/bin/psiphon-tunnel-core",
-                     "/opt/psiphon/psiphon-tunnel-core"):
-            if _bin and os.path.isfile(_bin):
+        # Delete only paths this installer owns. cfg.psiphon_bin may be an
+        # operator override (OUC_PSIPHON_BIN) pointing at a binary we did not
+        # install; unlinking it would destroy the user's own tool. The
+        # installer writes its copy next to the `ouc` wrapper, so that
+        # directory plus the historical defaults is the complete owned set.
+        owned = {os.path.join(os.path.dirname(BIN_PATH),
+                              "psiphon-tunnel-core"),
+                 "/usr/local/bin/psiphon-tunnel-core",
+                 "/opt/psiphon/psiphon-tunnel-core"}
+        for _bin in sorted(owned):
+            if os.path.isfile(_bin):
                 try:
                     os.unlink(_bin)
                     print(f"    removed {_bin}")

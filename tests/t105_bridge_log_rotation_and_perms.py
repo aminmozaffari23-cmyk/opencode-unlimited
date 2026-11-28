@@ -41,7 +41,10 @@ class BridgeLogTest(unittest.TestCase):
             thread = threading.Thread(target=echo, daemon=True); thread.start()
             self.addCleanup(done.set)
             f.env.update(OUC_BRIDGE_LOG_MAX_BYTES='2048', OUC_BRIDGE_LOG_BACKUPS='2', OUC_BRIDGE_LOG_REDACT='1')
-            state = {'active_backend':'warp', 'active_socks_port': f.warp_port, 'hops':0}
+            # route_generation, not hops, is the bridge's cutover signal. A
+            # hops-only refresh must leave a healthy same-port tunnel alone.
+            state = {'active_backend':'warp', 'active_socks_port': f.warp_port,
+                     'route_generation':0, 'hops':0}
             f.write_state(state)
             f.start([sys.executable, str(ROOT/'ouc.py'), 'bridge', '--listen', f'127.0.0.1:{f.bridge_port}', '--dynamic'])
             f.wait_port(f.bridge_port)
@@ -55,6 +58,7 @@ class BridgeLogTest(unittest.TestCase):
                     self.assertIn(b'200', header)
                     c.sendall(b'payload'); self.assertEqual(c.recv(7), b'payload')
                     state['hops'] = i + 1
+                    state['route_generation'] = i + 1
                     f.write_state(state)
                     self.assertEqual(c.recv(1), b'')
             time.sleep(.3)
