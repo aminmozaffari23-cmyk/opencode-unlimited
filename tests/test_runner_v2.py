@@ -439,7 +439,13 @@ class RunnerRegression(unittest.TestCase):
             try:
                 end = time.monotonic()+5
                 while time.monotonic()<end:
-                    if json.loads(state.read_text()).get('calls'): break
+                    # The fixture writes state.json non-atomically; a poll can
+                    # land on an empty or partial file. That is not a failure.
+                    try:
+                        calls = json.loads(state.read_text()).get('calls')
+                    except (OSError, json.JSONDecodeError):
+                        calls = None
+                    if calls: break
                     if p.poll() is not None: break
                     time.sleep(.03)
                 self.assertIsNone(p.poll())

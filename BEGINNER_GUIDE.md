@@ -1,6 +1,6 @@
 # OpenCode + ouc: the current beginner guide
 
-**Controller:** v2.7.2 · **Engines:** WARP (primary) + Psiphon (automatic fallback) + Riseup (third rung) · **Modes:** tunnel mode and proxy mode.
+**Controller:** v2.7.3 · **Engines:** WARP (primary) + Psiphon (automatic fallback) + Riseup (third rung) · **Modes:** tunnel mode and proxy mode.
 
 This guide was updated **after the executed follow-up tests, complete MiniMax task, installed Codespace update, and installed smoke tests**. For the detailed chronology, qualifications, and unsuccessful attempts, read the [English execution report](docs/reports/transport-resilience-follow-up.md). The [previous guide](docs/history/opencode-v2-first-qualification-guide.md) is preserved unchanged as historical evidence.
 
@@ -73,7 +73,7 @@ Proxy settings are applied to the OpenCode subprocess tree only, not globally to
 ## 3. Check the installed build
 
 ```bash
-ouc --version     # → 2.7.2
+ouc --version     # → 2.7.3
 ouc status        # which engine is active, is the supervisor alive
 ouc doctor        # checks ALL THREE engines: WARP, Psiphon and Riseup
 sha256sum /usr/local/lib/opencode-unlimited/ouc.py

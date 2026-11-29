@@ -67,7 +67,7 @@ import time
 import urllib.request
 import uuid
 
-VERSION = "2.7.2"
+VERSION = "2.7.3"
 BRAND = "opencode-unlimited"
 DEFAULT_STATE_DIR = "/var/lib/opencode-unlimited"
 UNIT_NAME = "opencode-unlimited.service"
@@ -3326,6 +3326,43 @@ class Riseup:
         return (self.cfg.riseup_tls_server_name
                 or (gateway or self.cfg.riseup_gateway or "").split(".")[0])
 
+    def proxy_ready_file(self) -> str:
+        """Marker the bundled helper writes only after a real tunnel probe."""
+        return self.cfg.riseup_config + ".singbox.json.ready"
+
+    def proxy_failure_file(self) -> str:
+        """Marker the bundled helper writes when its health gate gives up."""
+        return self.cfg.riseup_config + ".singbox.json.failed"
+
+    def consume_failure(self, max_age: float = 300.0) -> str:
+        """Read and delete the helper's hard-failure marker.
+
+        The helper runs detached, so its non-zero exit is otherwise invisible
+        to the supervisor. A fresh marker means the health gate killed sing-box
+        on purpose: restarting that gateway would just repeat the failure, so
+        the caller escalates to the next backend. Stale markers are ignored.
+        """
+        path = self.proxy_failure_file()
+        try:
+            info = os.stat(path)
+            with open(path, "r", errors="replace") as fh:
+                detail = fh.read().strip()
+            os.unlink(path)
+        except OSError:
+            return ""
+        if time.time() - info.st_mtime > max_age:
+            return ""
+        return detail[:300] or "helper exited non-zero"
+
+    def _port_owner_ok(self, pid: int, host: str, port: int) -> tuple:
+        """Accept the helper itself or the sing-box child it supervises."""
+        owner, cmd = (port_owner(port)
+                      if host in ("127.0.0.1", "localhost") else (0, ""))
+        if not owner or owner == pid or pid_ppid(owner) == pid:
+            return True, ""
+        return False, (f"{host}:{port} is held by pid {owner} "
+                       f"({cmd[:60] or 'unknown'}); refusing to trust it")
+
     def engine_name(self) -> str:
         if self.cfg.riseup_mode == "proxy":
             return (os.path.basename(self.cfg.riseup_proxy_bin or "")
@@ -3393,11 +3430,11 @@ class Riseup:
         except OSError:
             return 0
         if self.cfg.riseup_mode == "proxy":
-            # The bundled helper replaces itself with sing-box via exec, so the
-            # pidfile stays valid but the command line becomes
-            # `sing-box run -c <profile>.singbox.json`. Accept either form, and
-            # require the private generated path so a stray `sing-box` cannot
-            # inherit the pidfile.
+            # The bundled helper supervises sing-box instead of exec'ing it, so
+            # the pidfile names the helper while the generated config path
+            # appears in the sing-box child's command line. Accept either form,
+            # and require the private generated path so a stray `sing-box`
+            # cannot inherit the pidfile.
             generated = self.cfg.riseup_config + ".singbox.json"
             helper = os.path.basename(self.cfg.riseup_proxy_bin or "")
             if generated in cmd:
@@ -3480,9 +3517,16 @@ class Riseup:
 
     def connected(self) -> bool:
         if self.cfg.riseup_mode == "proxy":
-            return (bool(self.pid())
-                    and port_open(self.cfg.riseup_socks_host,
-                                  self.cfg.riseup_socks_port))
+            if not self.pid():
+                return False
+            # The bundled helper writes this marker only after a SOCKS5 CONNECT
+            # has actually crossed the OpenVPN tunnel. Without it, a listening
+            # port is just sing-box waiting to retry an unreachable gateway.
+            if (os.path.basename(self.engine_bin()) == "ouc-riseup-proxy"
+                    and not os.path.exists(self.proxy_ready_file())):
+                return False
+            return port_open(self.cfg.riseup_socks_host,
+                             self.cfg.riseup_socks_port)
         return (bool(self.pid()) and self.tun_ready()
                 and port_open(self.cfg.riseup_socks_host,
                               self.cfg.riseup_socks_port))
@@ -3663,6 +3707,11 @@ class Riseup:
             os.unlink(self.cfg.riseup_pid_file)
         except OSError:
             pass
+        for marker in (self.proxy_ready_file(), self.proxy_failure_file()):
+            try:
+                os.unlink(marker)
+            except OSError:
+                pass
         if pids:
             self.log(f"riseup: stopped {self.engine_name()} pid(s) {pids}")
         return bool(pids)
@@ -3708,14 +3757,19 @@ class Riseup:
     def _start_proxy(self, gw: dict, wait: "float | None" = None) -> tuple:
         """Start the userspace OpenVPN-to-SOCKS5 engine.
 
-        The bundled helper is a small Go launcher for sing-box. It parses the
-        profile written by ouc, generates a narrow sing-box configuration and
-        execs the pinned binary, which owns the OpenVPN endpoint, the internal
-        network stack and the SOCKS5 listener. It needs no root, no TUN device
-        and no policy routing. OUC_RISEUP_PROXY_BIN can replace it with an
-        operator-supplied helper that implements the same foreground contract.
+        The bundled helper is a small Go supervisor for sing-box. It parses the
+        profile written by ouc, generates a narrow sing-box configuration, runs
+        the pinned binary, and proves the tunnel with a SOCKS5 health probe
+        before declaring it ready. It needs no root, no TUN device and no policy
+        routing. OUC_RISEUP_PROXY_BIN can replace it with an operator-supplied
+        helper that implements the same foreground contract.
         """
         self.stop()
+        ready_path = self.proxy_ready_file()
+        try:
+            os.unlink(ready_path)
+        except OSError:
+            pass
         try:
             self._write_config(gw)
         except OSError as exc:
@@ -3727,6 +3781,7 @@ class Riseup:
             return False, f"cannot open Riseup log: {exc}"
         host = self.cfg.riseup_socks_host
         port = self.cfg.riseup_socks_port
+        bundled = os.path.basename(self.engine_bin()) == "ouc-riseup-proxy"
         argv = [self.engine_bin(),
                 "--config", self.cfg.riseup_config,
                 "--listen", f"{host}:{port}",
@@ -3755,15 +3810,17 @@ class Riseup:
                 tail = self._log_tail()
                 return False, (f"userspace Riseup proxy exited "
                                f"rc={proc.returncode} {tail}"[:300])
+            # The bundled helper writes this marker only after a SOCKS5 CONNECT
+            # crossed the tunnel. Do not call a listening port "up" before then.
+            if bundled and not os.path.exists(ready_path):
+                time.sleep(0.5)
+                continue
             if port_open(host, port):
-                owner, cmd = (port_owner(port)
-                              if host in ("127.0.0.1", "localhost") else (0, ""))
-                if owner and owner != proc.pid:
+                ok, detail = self._port_owner_ok(proc.pid, host, port)
+                if not ok:
                     log_fh.close()
                     self.stop_tunnel()
-                    return False, (f"{host}:{port} is held by pid {owner} "
-                                   f"({cmd[:60] or 'unknown'}); refusing to "
-                                   "trust it")
+                    return False, detail
                 log_fh.close()
                 self.log(f"riseup: userspace proxy up on {gw.get('host')} "
                          f"({gw.get('ip')}:{gw.get('port')}) socks="
@@ -3773,7 +3830,7 @@ class Riseup:
         log_fh.close()
         tail = self._log_tail()
         self.stop_tunnel()
-        return False, (f"no userspace Riseup proxy within {budget:.0f}s"
+        return False, (f"no healthy userspace Riseup proxy within {budget:.0f}s"
                        + (f": {tail[:200]}" if tail else ""))
 
     def start(self, gw: dict, wait: "float | None" = None) -> tuple:
@@ -3853,11 +3910,12 @@ class Riseup:
             if not pid:
                 return False, (f"{host}:{port} is open but the Riseup proxy "
                                "process is not ours")
-            owner, cmd = (port_owner(port)
-                          if host in ("127.0.0.1", "localhost") else (0, ""))
-            if owner and owner != pid:
-                return False, (f"{host}:{port} is held by pid {owner} "
-                               f"({cmd[:60] or 'unknown'}); refusing to trust it")
+            if (os.path.basename(self.engine_bin()) == "ouc-riseup-proxy"
+                    and not os.path.exists(self.proxy_ready_file())):
+                return False, "userspace Riseup proxy has not passed its tunnel probe"
+            ok, detail = self._port_owner_ok(pid, host, port)
+            if not ok:
+                return False, detail
             return True, "userspace proxy up"
         if port_open(host, port):
             pid = self.relay_pid()
@@ -5790,7 +5848,24 @@ class Supervisor:
         that cannot be restored costs a full rotation.
         """
         rs = Riseup(self.cfg, self.log)
+        failure = rs.consume_failure()
         if rs.connected():
+            return
+        if failure:
+            # The helper's health gate killed sing-box and exited non-zero.
+            # A same-gateway restart would only repeat that failure; move to
+            # the next rung (Psiphon when available, otherwise WARP) so the
+            # user's traffic does not sit on a dead tunnel.
+            psiphon = Psiphon(self.cfg, self.log)
+            ps_ok, _ = psiphon.available()
+            self.log(f"riseup: supervisor gave up ({failure}) — falling back",
+                     "WARN")
+            res = rotate(self.cfg, self.log, self.state,
+                         why="riseup-helper-failed",
+                         backend=BACKEND_PSIPHON if ps_ok else "")
+            if not res.get("ok"):
+                self.log("riseup: fallback after the helper failure did not "
+                         "take — retrying next tick", "WARN")
             return
         if time.monotonic() - getattr(self, "_last_riseup_fix", float("-inf")) < 15:
             return
@@ -6000,6 +6075,26 @@ def pid_alive(pid: int) -> bool:
     except OSError as exc:
         return exc.errno == errno.EPERM
     return True
+
+
+def pid_ppid(pid: int) -> int:
+    """Parent PID from /proc, or 0 when it cannot be read.
+
+    The userspace helper now supervises sing-box instead of exec'ing it, so the
+    SOCKS listener belongs to the helper's child. Port ownership checks must
+    accept that child without accepting an unrelated squatter.
+    """
+    if pid <= 0:
+        return 0
+    try:
+        with open(f"/proc/{pid}/status", encoding="utf-8",
+                  errors="replace") as fh:
+            for line in fh:
+                if line.startswith("PPid:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return 0
 
 
 def _reap_child(pid: int) -> None:

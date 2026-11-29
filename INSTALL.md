@@ -1,4 +1,4 @@
-# INSTALL.md — opencode-unlimited 2.7.2
+# INSTALL.md — opencode-unlimited 2.7.3
 
 A step-by-step install guide that assumes nothing. Every command in the
 Linux and Codespaces sections was **run for real** during the test session
@@ -20,7 +20,7 @@ a prebuilt pair from `helpers/riseup-proxy/bin`).
 ## 0. What you received
 
 ```
-opencode-unlimited-2.7.2.zip
+opencode-unlimited-2.7.3.zip
 ├── ouc.py               the whole tool (one Python file, stdlib only)
 ├── install.sh           installer (root) — installs WARP + Psiphon engines
 ├── uninstall.sh         remover (also: install.sh --uninstall, ouc uninstall)
@@ -30,7 +30,7 @@ opencode-unlimited-2.7.2.zip
 ├── INSTALL.md           ← you are here
 ├── UNINSTALL.md         how to remove it cleanly (WARP + Psiphon + optional Riseup)
 ├── SECURITY.md          what it touches, what it never touches
-├── CHANGELOG.md         2.0.0 → 2.7.2 history
+├── CHANGELOG.md         2.0.0 → 2.7.3 history
 ├── TEST_RESULTS.md      every test, every log, including the real wall
 └── tests/               the test suite (safe offline mode included)
 ```
@@ -150,8 +150,8 @@ curl -s https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|colo|warp)='
 ## 5. Install the tool
 
 ```bash
-unzip opencode-unlimited-2.7.2.zip
-cd opencode-unlimited-2.7.2      # (the folder the archive creates)
+unzip opencode-unlimited-2.7.3.zip
+cd opencode-unlimited-2.7.3      # (the folder the archive creates)
 sudo bash install.sh
 ```
 
@@ -224,7 +224,7 @@ Healthy output looks like this (real run, Debian 13):
   mode: systemd
   ✓ systemd unit installed and started
   ✓ warp tunnel: connected
-  opencode-unlimited 2.7.2  (mode: systemd)
+  opencode-unlimited 2.7.3  (mode: systemd)
   ✓ supervisor: running (pid 32380)
   ✓ egress: 2a09:bac5:b045:3705::57b:25   block: 2a09:bac5:b045:3705
   ✓ kill-switch: installed
@@ -300,7 +300,7 @@ Inside the Ubuntu shell:
 ```bash
 # WARP's Linux client does not work with WSL's default networking for TUN;
 # use proxy mode, which needs none of it.
-unzip opencode-unlimited-2.7.2.zip && cd opencode-unlimited-2.7.2
+unzip opencode-unlimited-2.7.3.zip && cd opencode-unlimited-2.7.3
 sudo bash install.sh --proxy --portable
 ```
 
@@ -324,7 +324,7 @@ There is no Linux `warp-cli` on macOS, so use a Linux container:
 docker run -it --rm --network host -v "$PWD":/w ubuntu:24.04 bash
 # inside the container:
 apt-get update && apt-get install -y python3 curl unzip
-cd /w && unzip opencode-unlimited-2.7.2.zip && cd opencode-unlimited-2.7.2
+cd /w && unzip opencode-unlimited-2.7.3.zip && cd opencode-unlimited-2.7.3
 bash install.sh --proxy --portable
 ```
 

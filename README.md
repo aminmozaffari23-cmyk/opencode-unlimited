@@ -8,7 +8,7 @@ Rotate a Cloudflare WARP `/64`. When that pool is exhausted, hand the same
 session to Psiphon. When Psiphon's regions are spent, hand it to Riseup —
 automatically, verified, and without the conversation starting over.
 
-[![Version](https://img.shields.io/badge/version-2.7.2-1f6feb?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.7.3-1f6feb?style=flat-square)](CHANGELOG.md)
 [![Offline suite](https://img.shields.io/badge/offline%20suite-96%20passed%20%7C%200%20failed-2ea043?style=flat-square)](tests/run_tests.sh)
 [![Riseup suite](https://img.shields.io/badge/Riseup%20suite-28%2F28-2ea043?style=flat-square)](tests/t107_riseup_backend.py)
 [![Chaos](https://img.shields.io/badge/chaos-8%2F8%20recovered-2ea043?style=flat-square)](tests/chaos.sh)
@@ -611,7 +611,7 @@ JSON it writes is uploaded as a workflow artifact and copied into
 | --- | --- |
 | Offline suite (`tests/run_tests.sh --offline`) | **96 passed / 0 failed / 6 skipped** |
 | Riseup backend (`tests/t107_riseup_backend.py`) | **28/28 passing** as root on a disposable runner; without root, the 20 unprivileged cases pass and the 8 root-only cases skip |
-| Riseup userspace helper (`tests/t108_riseup_proxy_helper.py`) | **19/19 passing**: profile mapping, strict-TLS patch, build policy, checksum-pinned prebuilt, Go unit tests |
+| Riseup userspace helper (`tests/t108_riseup_proxy_helper.py`) | **22/22 passing**: profile mapping, strict-TLS patch, build policy, checksum-pinned prebuilt, Go unit tests, and the supervised-tunnel health gate |
 | Chaos (`tests/chaos.sh`) | **8/8 scenarios recovered** |
 | `opencode-free-pi` Node suite | **90/90 passing** |
 | `opencode-free-pi` bridge tests | **9/9 passing**, including free-tier 429 rotation/retry |
@@ -693,6 +693,7 @@ absent file means "not run", not "passed".
 
 | Version | Headline |
 | --- | --- |
+| **2.7.3** | The bundled Riseup helper supervises sing-box instead of `exec`ing it: a real SOCKS5 `CONNECT` gates startup, periodic probes kill a tunnel that stops passing traffic, and a non-zero exit lets `ouc` fall back to WARP/Psiphon. A listening port without the readiness marker is no longer trusted |
 | **2.7.2** | Riseup proxy mode ships a maintained userspace engine: a small Go launcher for sing-box pinned to `64417bc` with the OpenVPN endpoint, plus a strict-TLS sing-openvpn patch that removes `InsecureSkipVerify`, verifies the gateway's short certificate name, and rejects a profile without one. `install.sh` builds it when Go is available or installs a checksum-pinned prebuilt; unprivileged hosts default to proxy mode. Live leak and wrong-CA checks recorded in `TEST_RESULTS.md` |
 | **2.7.1** | Optional Riseup proxy mode for hosts without root or TUN: `OUC_RISEUP_MODE=proxy` delegated to an operator-supplied userspace OpenVPN-to-SOCKS5 helper, skipped the `riseup-socks` relay, and used the owner-scoped guard. A helper was not yet bundled because the tested prototype failed open on TLS verification |
 | **2.7.0** | Riseup becomes the third rung: anonymous certificate API, host-mode OpenVPN with `--route-nopull`, and a root-owned userspace SOCKS5 relay bound to the tunnel. The bridge epoch now includes `route_generation`, failed fallbacks restore the live prior route, uninstall removes only installer-owned Psiphon binaries, and the Riseup relay accepts hostname targets |

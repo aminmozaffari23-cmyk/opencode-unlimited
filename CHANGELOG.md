@@ -1,5 +1,38 @@
 # CHANGELOG — opencode-unlimited
 
+## 2.7.3 — Fail the Riseup tunnel when sing-box stops passing traffic
+
+### Fixed
+
+* The bundled Riseup helper now supervises sing-box instead of `exec`ing it.
+  `sing-box run` keeps retrying an unreachable OpenVPN gateway while its SOCKS
+  inbound stays open, so the old helper looked healthy forever and `ouc` never
+  fell back to WARP/Psiphon. The supervisor:
+  * probes the listener with a real SOCKS5 `CONNECT` before declaring the
+    tunnel ready (`--startup-timeout`, default 30s);
+  * writes `<profile>.singbox.json.ready` only after that probe succeeds;
+  * re-probes every `--health-interval` (default 10s) and kills sing-box,
+    removes the marker, and exits non-zero after `--health-failures`
+    consecutive failures (default 3);
+  * exits non-zero if sing-box dies before or after the tunnel is healthy;
+  * writes `<profile>.singbox.json.failed` with the reason when it gives up,
+    because a detached helper's exit status is otherwise invisible to `ouc`.
+* `ouc` waits for the readiness marker before treating a listening port as a
+  usable Riseup backend, and `connected()`/`ensure_relay()` reject a port that
+  has not passed the probe. The pidfile names the supervisor; port ownership
+  accepts the supervised sing-box child via its parent PID.
+* `ouc` consumes a fresh failure marker and escalates to Psiphon (or the
+  configured ladder when Psiphon is unavailable) instead of restarting the
+  same gateway that just failed its own health gate. Measured live: the helper
+  detected a SIGSTOPped sing-box after 39s, exited 2, and `ouc` moved to
+  Psiphon in 10.8s with no retry loop.
+* `stop_tunnel()` removes the readiness and failure markers so a stopped or
+  killed helper cannot leave a stale signal behind.
+* `t108` covers the healthy lifecycle, startup refusal, early sing-box exit, a
+  post-start health failure that must kill sing-box and exit non-zero, and the
+  failure marker. `t107` covers the supervisor/child pidfile, port-ownership,
+  failure-marker consumption, stale-marker handling, and the fallback decision.
+
 ## 2.7.2 — Bundled strict-TLS Riseup userspace proxy
 
 ### Added

@@ -2,10 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -226,5 +230,95 @@ func TestLogLevel(t *testing.T) {
 	t.Setenv("OUC_RISEUP_LOG_LEVEL", "verbose")
 	if got := logLevel(); got != "info" {
 		t.Fatalf("unexpected fallback: %q", got)
+	}
+}
+
+func fakeSocksServer(t *testing.T, reply byte) (string, int, func()) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				var greeting [3]byte
+				if _, err := io.ReadFull(conn, greeting[:]); err != nil {
+					return
+				}
+				if _, err := conn.Write([]byte{0x05, 0x00}); err != nil {
+					return
+				}
+				var head [4]byte
+				if _, err := io.ReadFull(conn, head[:]); err != nil {
+					return
+				}
+				switch head[3] {
+				case 0x01:
+					_, _ = io.CopyN(io.Discard, conn, 4+2)
+				case 0x04:
+					_, _ = io.CopyN(io.Discard, conn, 16+2)
+				case 0x03:
+					var length [1]byte
+					if _, err := io.ReadFull(conn, length[:]); err != nil {
+						return
+					}
+					_, _ = io.CopyN(io.Discard, conn, int64(length[0])+2)
+				}
+				_, _ = conn.Write([]byte{0x05, reply, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			}(conn)
+		}
+	}()
+	host, portText, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		listener.Close()
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		listener.Close()
+		t.Fatal(err)
+	}
+	return host, port, func() { _ = listener.Close() }
+}
+
+func TestProbeSOCKSSuccess(t *testing.T) {
+	host, port, stop := fakeSocksServer(t, 0x00)
+	defer stop()
+	if err := probeSOCKS(host, port, "1.1.1.1:443", 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProbeSOCKSDomainTarget(t *testing.T) {
+	host, port, stop := fakeSocksServer(t, 0x00)
+	defer stop()
+	if err := probeSOCKS(host, port, "example.com:443", 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProbeSOCKSRefused(t *testing.T) {
+	host, port, stop := fakeSocksServer(t, 0x05)
+	defer stop()
+	err := probeSOCKS(host, port, "1.1.1.1:443", 2*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("expected a refused CONNECT error, got %v", err)
+	}
+}
+
+func TestSplitTarget(t *testing.T) {
+	if host, port, err := splitTarget("1.1.1.1:443"); err != nil || host != "1.1.1.1" || port != 443 {
+		t.Fatalf("unexpected target: %q %d %v", host, port, err)
+	}
+	for _, value := range []string{"1.1.1.1", "1.1.1.1:0", "1.1.1.1:70000"} {
+		if _, _, err := splitTarget(value); err == nil {
+			t.Fatalf("%s: expected an error", value)
+		}
 	}
 }

@@ -15,9 +15,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -25,7 +27,14 @@ import (
 	"time"
 )
 
-var helperVersion = "2.7.2"
+var helperVersion = "2.7.3"
+
+const (
+	defaultHealthTarget   = "1.1.1.1:443"
+	defaultStartupTimeout = 30 * time.Second
+	defaultHealthInterval = 10 * time.Second
+	defaultHealthFailures = 3
+)
 
 type profile struct {
 	RemoteHost    string
@@ -55,18 +64,34 @@ func main() {
 
 func run() error {
 	var (
-		configPath  string
-		listen      string
-		dns         string
-		singBoxPath string
-		check       bool
-		printConfig bool
-		showVersion bool
+		configPath     string
+		listen         string
+		dns            string
+		singBoxPath    string
+		healthTarget   string
+		startupTimeout time.Duration
+		healthInterval time.Duration
+		healthFailures int
+		check          bool
+		printConfig    bool
+		showVersion    bool
 	)
 	flag.StringVar(&configPath, "config", "", "OpenVPN profile written by ouc")
 	flag.StringVar(&listen, "listen", "127.0.0.1:9070", "SOCKS5 listen address")
 	flag.StringVar(&dns, "dns", "", "DNS hint; sing-box uses the resolver pushed by the gateway")
 	flag.StringVar(&singBoxPath, "sing-box", "", "path to the sing-box binary")
+	flag.StringVar(&healthTarget, "health-target",
+		envOr("OUC_RISEUP_HEALTH_TARGET", defaultHealthTarget),
+		"TCP target probed through the SOCKS listener to prove the tunnel is alive")
+	flag.DurationVar(&startupTimeout, "startup-timeout",
+		envDuration("OUC_RISEUP_STARTUP_TIMEOUT", defaultStartupTimeout),
+		"maximum time to wait for the first healthy tunnel probe")
+	flag.DurationVar(&healthInterval, "health-interval",
+		envDuration("OUC_RISEUP_HEALTH_INTERVAL", defaultHealthInterval),
+		"interval between post-start tunnel health probes")
+	flag.IntVar(&healthFailures, "health-failures",
+		envInt("OUC_RISEUP_HEALTH_FAILURES", defaultHealthFailures),
+		"consecutive failed probes before the helper kills sing-box and exits non-zero")
 	flag.BoolVar(&check, "check", false, "check the helper and sing-box, then exit")
 	flag.BoolVar(&printConfig, "print-config", false, "print the generated sing-box JSON and exit")
 	flag.BoolVar(&showVersion, "version", false, "print the helper version")
@@ -117,12 +142,294 @@ func run() error {
 		return nil
 	}
 
+	if startupTimeout <= 0 {
+		return errors.New("--startup-timeout must be greater than zero")
+	}
+	if healthInterval <= 0 {
+		return errors.New("--health-interval must be greater than zero")
+	}
+	if healthFailures < 1 {
+		return errors.New("--health-failures must be at least one")
+	}
+	if _, _, err := splitTarget(healthTarget); err != nil {
+		return fmt.Errorf("--health-target: %w", err)
+	}
+
 	jsonPath := configPath + ".singbox.json"
 	if err := writePrivateFile(jsonPath, encoded); err != nil {
 		return fmt.Errorf("write %s: %w", jsonPath, err)
 	}
-	argv := []string{singBox, "run", "-c", jsonPath}
-	return syscall.Exec(singBox, argv, os.Environ())
+	failurePath := jsonPath + ".failed"
+	_ = os.Remove(failurePath)
+	if err := supervise(singBox, jsonPath, host, port, healthTarget,
+		startupTimeout, healthInterval, healthFailures); err != nil {
+		// OUC cannot see a detached helper's exit status. Leave a short-lived
+		// marker so the supervisor can distinguish "the tunnel supervisor gave
+		// up" from a transient disconnect and escalate instead of restarting
+		// the same dead gateway forever.
+		_ = writeFailureFile(failurePath, err)
+		return err
+	}
+	return nil
+}
+
+// supervise owns sing-box for the lifetime of the tunnel. Exec'ing sing-box
+// directly left OUC with no failure signal: sing-box keeps retrying an
+// unreachable gateway forever while its SOCKS inbound stays open, so `ouc`
+// believed the backend was healthy and never fell back to WARP/Psiphon.
+//
+// The supervisor proves the tunnel with a real SOCKS5 CONNECT before declaring
+// it ready, then probes it periodically. A failed startup or too many
+// consecutive failed probes terminates sing-box and returns an error, which
+// main() turns into a non-zero exit. OUC's pidfile then points at a dead
+// process and its normal repair/rotation ladder takes over.
+func supervise(bin, jsonPath, host string, port int, target string,
+	startupTimeout, healthInterval time.Duration, healthFailures int) error {
+	readyPath := jsonPath + ".ready"
+	_ = os.Remove(readyPath)
+	_ = os.Remove(jsonPath + ".failed")
+
+	cmd := exec.Command(bin, "run", "-c", jsonPath)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Stdin = os.Stdin
+	// A process group lets the supervisor take down any helper process sing-box
+	// starts, not just the direct child.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start sing-box: %w", err)
+	}
+
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(sigCh)
+
+	stopChild := func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		select {
+		case <-waitCh:
+		case <-time.After(5 * time.Second):
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			<-waitCh
+		}
+	}
+
+	// Startup gate: sing-box opens the SOCKS inbound before the OpenVPN
+	// handshake completes. A bare port check therefore proves nothing. Probe
+	// through the listener until a real CONNECT succeeds or the budget expires.
+	startupTimer := time.NewTimer(startupTimeout)
+	defer startupTimer.Stop()
+	probeTicker := time.NewTicker(time.Second)
+	defer probeTicker.Stop()
+	for {
+		select {
+		case err := <-waitCh:
+			if err == nil {
+				return errors.New("sing-box exited before the tunnel was healthy")
+			}
+			return fmt.Errorf("sing-box exited before the tunnel was healthy: %w", err)
+		case <-sigCh:
+			stopChild()
+			return errors.New("terminated before the tunnel was healthy")
+		case <-startupTimer.C:
+			stopChild()
+			return fmt.Errorf("OpenVPN tunnel did not pass a SOCKS5 health probe within %s",
+				startupTimeout)
+		case <-probeTicker.C:
+			if err := probeSOCKS(host, port, target, 3*time.Second); err != nil {
+				continue
+			}
+			if err := writeReadyFile(readyPath, cmd.Process.Pid); err != nil {
+				stopChild()
+				return fmt.Errorf("write readiness marker: %w", err)
+			}
+			goto healthy
+		}
+	}
+
+healthy:
+	failures := 0
+	healthTicker := time.NewTicker(healthInterval)
+	defer healthTicker.Stop()
+	for {
+		select {
+		case err := <-waitCh:
+			_ = os.Remove(readyPath)
+			if err == nil {
+				return nil
+			}
+			return fmt.Errorf("sing-box exited: %w", err)
+		case <-sigCh:
+			stopChild()
+			_ = os.Remove(readyPath)
+			return nil
+		case <-healthTicker.C:
+			if err := probeSOCKS(host, port, target, 3*time.Second); err != nil {
+				failures++
+				if failures >= healthFailures {
+					stopChild()
+					_ = os.Remove(readyPath)
+					return fmt.Errorf("OpenVPN tunnel failed %d consecutive SOCKS5 probes: %w",
+						failures, err)
+				}
+				continue
+			}
+			failures = 0
+		}
+	}
+}
+
+func writeReadyFile(path string, pid int) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	data := []byte(fmt.Sprintf("%d %d\n", pid, time.Now().Unix()))
+	return writePrivateFile(path, data)
+}
+
+func writeFailureFile(path string, cause error) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	data := []byte(fmt.Sprintf("%d %s\n", time.Now().Unix(), cause))
+	return writePrivateFile(path, data)
+}
+
+// probeSOCKS performs the smallest useful SOCKS5 exchange: greeting, one
+// CONNECT, and a successful reply. It deliberately sends no application data.
+// The CONNECT only succeeds when sing-box can carry the TCP stream through the
+// OpenVPN endpoint, which is exactly the liveness signal the port check lacked.
+func probeSOCKS(host string, port int, target string, timeout time.Duration) error {
+	targetHost, targetPort, err := splitTarget(target)
+	if err != nil {
+		return err
+	}
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+
+	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		return err
+	}
+	var greeting [2]byte
+	if _, err := io.ReadFull(conn, greeting[:]); err != nil {
+		return err
+	}
+	if greeting[0] != 0x05 || greeting[1] != 0x00 {
+		return fmt.Errorf("SOCKS5 greeting refused: %v", greeting)
+	}
+
+	request, err := socksConnectRequest(targetHost, targetPort)
+	if err != nil {
+		return err
+	}
+	if _, err := conn.Write(request); err != nil {
+		return err
+	}
+	var reply [4]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		return err
+	}
+	if reply[0] != 0x05 || reply[1] != 0x00 {
+		return fmt.Errorf("SOCKS5 CONNECT refused: reply=%d", reply[1])
+	}
+	// Consume the bound address and port so the peer sees a complete reply.
+	skip := 0
+	switch reply[3] {
+	case 0x01:
+		skip = 4 + 2
+	case 0x04:
+		skip = 16 + 2
+	case 0x03:
+		var length [1]byte
+		if _, err := io.ReadFull(conn, length[:]); err != nil {
+			return err
+		}
+		skip = int(length[0]) + 2
+	default:
+		return fmt.Errorf("SOCKS5 CONNECT returned unknown address type %d", reply[3])
+	}
+	if skip > 0 {
+		if _, err := io.CopyN(io.Discard, conn, int64(skip)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func socksConnectRequest(host string, port int) ([]byte, error) {
+	request := []byte{0x05, 0x01, 0x00}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			request = append(request, 0x01)
+			request = append(request, ip4...)
+		} else {
+			request = append(request, 0x04)
+			request = append(request, ip.To16()...)
+		}
+	} else {
+		if len(host) > 255 {
+			return nil, errors.New("target host name is too long")
+		}
+		request = append(request, 0x03, byte(len(host)))
+		request = append(request, host...)
+	}
+	request = append(request, byte(port>>8), byte(port))
+	return request, nil
+}
+
+func splitTarget(value string) (string, int, error) {
+	host, portText, err := net.SplitHostPort(value)
+	if err != nil {
+		return "", 0, err
+	}
+	if host == "" {
+		return "", 0, errors.New("target host is empty")
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, fmt.Errorf("invalid target port %q", portText)
+	}
+	return host, port, nil
+}
+
+func envOr(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil || parsed <= 0 {
+		return fallback
+	}
+	return parsed
+}
+
+func envInt(key string, fallback int) int {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < 1 {
+		return fallback
+	}
+	return parsed
 }
 
 func resolveSingBox(explicit string) (string, error) {

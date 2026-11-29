@@ -19,9 +19,11 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -82,16 +84,88 @@ def write_profile(directory: Path, remote: str, extra: str = "") -> Path:
     return profile
 
 
-def fake_sing_box(directory: Path, tags: str = "with_openvpn") -> Path:
+def fake_sing_box(directory: Path, tags: str = "with_openvpn",
+                  mode: str = "ok") -> Path:
+    """A tiny stand-in for `sing-box run -c <config>`.
+
+    It serves the SOCKS5 inbound described by the generated JSON so the
+    helper's health probe can succeed. `mode` selects a failure shape:
+    `exit` dies before listening, `refuse` accepts the greeting but rejects
+    every CONNECT, and `flaky` succeeds three times and then rejects.
+    """
     path = directory / "sing-box"
-    path.write_text(
-        "#!/bin/sh\n"
-        "if [ \"${1:-}\" = version ]; then\n"
-        "  echo 'sing-box version test-build'\n"
-        f"  echo 'Tags: {tags}'\n"
-        "  exit 0\n"
-        "fi\n"
-        "exit 0\n")
+    path.write_text(f"""#!/usr/bin/env python3
+import json
+import os
+import signal
+import socket
+import sys
+import threading
+
+MODE = {mode!r}
+if len(sys.argv) > 1 and sys.argv[1] == "version":
+    print("sing-box version test-build")
+    print("Tags: {tags}")
+    sys.exit(0)
+if MODE == "exit":
+    print("simulated sing-box startup failure", file=sys.stderr)
+    sys.exit(1)
+config_path = sys.argv[sys.argv.index("-c") + 1]
+with open(config_path, encoding="utf-8") as fh:
+    config = json.load(fh)
+inbound = config["inbounds"][0]
+server = socket.socket()
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind((inbound.get("listen", "127.0.0.1"), inbound["listen_port"]))
+server.listen(16)
+server.settimeout(0.2)
+stop = threading.Event()
+state = {{"connects": 0}}
+
+def handle(conn):
+    try:
+        greeting = conn.recv(3)
+        if len(greeting) < 3:
+            return
+        conn.sendall(b"\\x05\\x00")
+        head = conn.recv(4)
+        if len(head) < 4:
+            return
+        atyp = head[3]
+        if atyp == 1:
+            conn.recv(4)
+        elif atyp == 4:
+            conn.recv(16)
+        elif atyp == 3:
+            length = conn.recv(1)
+            conn.recv(length[0] if length else 0)
+        else:
+            return
+        conn.recv(2)
+        state["connects"] += 1
+        failed = MODE == "refuse" or (MODE == "flaky" and state["connects"] > 3)
+        reply = 0x05 if failed else 0x00
+        conn.sendall(bytes([0x05, reply, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+    finally:
+        conn.close()
+
+def accept():
+    while not stop.is_set():
+        try:
+            conn, _ = server.accept()
+        except socket.timeout:
+            continue
+        except OSError:
+            return
+        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+
+threading.Thread(target=accept, daemon=True).start()
+signal.signal(signal.SIGTERM, lambda *_: stop.set())
+signal.signal(signal.SIGINT, lambda *_: stop.set())
+while not stop.wait(0.2):
+    pass
+server.close()
+""")
     path.chmod(0o755)
     return path
 
@@ -175,6 +249,19 @@ class Launcher(unittest.TestCase):
     def helper_run(self, *args):
         return run([str(self.helper), *args], env=self.env)
 
+    def helper_popen(self, *args):
+        return subprocess.Popen(
+            [str(self.helper), *args], stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, env=self.env)
+
+    def wait_for(self, predicate, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.05)
+        return False
+
     def test_version_and_check(self):
         result = self.helper_run("--version")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -248,17 +335,88 @@ class Launcher(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("tls-crypt", result.stderr)
 
-    def test_generated_config_is_private_and_execs_sing_box(self):
+    def test_generated_config_is_private_and_supervises_sing_box(self):
         profile = write_profile(self.root, "203.0.113.10 1194",
                                 "# ouc-tls-server-name vpn02-par")
-        result = self.helper_run("--config", str(profile), "--listen",
-                                 "127.0.0.1:19081")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        generated = Path(str(profile) + ".singbox.json")
-        self.assertTrue(generated.is_file())
-        self.assertEqual(generated.stat().st_mode & 0o777, 0o600)
-        self.assertNotIn("insecure",
-                         generated.read_text().lower())
+        proc = self.helper_popen(
+            "--config", str(profile), "--listen", "127.0.0.1:19081",
+            "--startup-timeout", "5s", "--health-interval", "200ms")
+        ready = Path(str(profile) + ".singbox.json.ready")
+        try:
+            self.assertTrue(self.wait_for(ready.exists),
+                            "helper never wrote its readiness marker")
+            generated = Path(str(profile) + ".singbox.json")
+            self.assertTrue(generated.is_file())
+            self.assertEqual(generated.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn("insecure", generated.read_text().lower())
+            child_pid = int(ready.read_text().split()[0])
+            self.assertGreater(child_pid, 0)
+        finally:
+            proc.send_signal(signal.SIGTERM)
+            out, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, out + err)
+        self.assertFalse(ready.exists())
+        self.assertFalse(Path(str(profile) + ".singbox.json.failed").exists(),
+                         "a clean shutdown must not leave a failure marker")
+
+    def test_sing_box_exit_before_healthy_is_non_zero(self):
+        fake_sing_box(self.root, mode="exit")
+        profile = write_profile(self.root, "203.0.113.10 1194",
+                                "# ouc-tls-server-name vpn02-par")
+        proc = self.helper_popen(
+            "--config", str(profile), "--listen", "127.0.0.1:19081",
+            "--startup-timeout", "5s", "--health-interval", "200ms")
+        out, err = proc.communicate(timeout=10)
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn("exited before the tunnel was healthy", err)
+        self.assertFalse(Path(str(profile) + ".singbox.json.ready").exists())
+        failed = Path(str(profile) + ".singbox.json.failed")
+        self.assertTrue(failed.exists(), "helper left no failure marker")
+        self.assertIn("exited before the tunnel was healthy",
+                      failed.read_text(errors="replace"))
+
+    def test_unhealthy_startup_exits_non_zero(self):
+        fake_sing_box(self.root, mode="refuse")
+        profile = write_profile(self.root, "203.0.113.10 1194",
+                                "# ouc-tls-server-name vpn02-par")
+        proc = self.helper_popen(
+            "--config", str(profile), "--listen", "127.0.0.1:19081",
+            "--startup-timeout", "1500ms", "--health-interval", "200ms")
+        out, err = proc.communicate(timeout=10)
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn("health probe", err)
+        self.assertFalse(Path(str(profile) + ".singbox.json.ready").exists())
+        failed = Path(str(profile) + ".singbox.json.failed")
+        self.assertTrue(failed.exists(), "helper left no failure marker")
+        self.assertIn("health probe", failed.read_text(errors="replace"))
+
+    def test_failed_health_probe_kills_sing_box_and_exits_non_zero(self):
+        fake_sing_box(self.root, mode="flaky")
+        profile = write_profile(self.root, "203.0.113.10 1194",
+                                "# ouc-tls-server-name vpn02-par")
+        proc = self.helper_popen(
+            "--config", str(profile), "--listen", "127.0.0.1:19081",
+            "--startup-timeout", "5s", "--health-interval", "200ms",
+            "--health-failures", "2")
+        ready = Path(str(profile) + ".singbox.json.ready")
+        try:
+            self.assertTrue(self.wait_for(ready.exists),
+                            "helper never became healthy")
+            child_pid = int(ready.read_text().split()[0])
+            out, err = proc.communicate(timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn("consecutive SOCKS5 probes", err)
+        self.assertFalse(ready.exists())
+        failed = Path(str(profile) + ".singbox.json.failed")
+        self.assertTrue(failed.exists(), "helper left no failure marker")
+        self.assertIn("consecutive SOCKS5 probes",
+                      failed.read_text(errors="replace"))
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child_pid, 0)
 
     def test_bad_listen_port_is_refused(self):
         profile = write_profile(self.root, "203.0.113.10 1194",

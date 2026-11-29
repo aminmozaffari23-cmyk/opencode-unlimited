@@ -196,6 +196,26 @@ def wait_gone(pid: int, timeout: float = 6.0) -> bool:
     return not alive(pid)
 
 
+def wait_cmdline(pid: int, needle: str, timeout: float = 6.0) -> bool:
+    """Wait for a just-spawned child to finish exec'ing.
+
+    Between fork and exec /proc/<pid>/cmdline still shows the parent, so a
+    test that inspects ownership immediately is racing the scheduler. That
+    race made this suite fail once on a fresh Codespace and pass locally.
+    """
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            cmd = (Path(f"/proc/{pid}/cmdline").read_bytes()
+                   .replace(b"\0", b" ").decode(errors="replace"))
+        except OSError:
+            cmd = ""
+        if needle in cmd:
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def cfg_namespace(root: Path) -> SimpleNamespace:
     riseup_dir = root / "state" / "riseup"
     return SimpleNamespace(
@@ -447,61 +467,81 @@ class RiseupProxyLifecycle(unittest.TestCase):
         self.rs.stop()
         self.assertFalse(self.rs.connected())
 
-    def test_pid_and_orphan_cleanup_accept_the_singbox_exec(self):
-        """The helper execs sing-box; the pidfile must survive that exec."""
+    def test_pid_and_orphan_cleanup_accept_the_supervisor_and_child(self):
+        """The pidfile names the supervisor; the child carries the config."""
         generated = self.cfg.riseup_config + ".singbox.json"
         Path(generated).parent.mkdir(parents=True, exist_ok=True)
         Path(generated).write_text("{}\n")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
+        helper = bin_dir / "ouc-riseup-proxy"
+        helper.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n")
+        helper.chmod(0o755)
         fake = bin_dir / "sing-box"
         fake.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n")
         fake.chmod(0o755)
-        proc = subprocess.Popen([str(fake), "run", "-c", generated])
+        self.cfg.riseup_proxy_bin = str(helper)
+        proc = subprocess.Popen([str(helper), "--config", self.cfg.riseup_config,
+                                 "--listen", "127.0.0.1:0"])
+        proc2 = subprocess.Popen([str(fake), "run", "-c", generated])
         try:
             Path(self.cfg.riseup_pid_file).write_text(f"{proc.pid}\n")
             self.assertEqual(self.rs.pid(), proc.pid)
-            self.assertIn(proc.pid, self.rs._orphan_pids())
+            self.assertTrue(wait_cmdline(proc2.pid, generated))
+            self.assertIn(proc2.pid, self.rs._orphan_pids())
             # A sing-box using a different profile is not ours.
             other = self.root / "other.conf.singbox.json"
             other.write_text("{}\n")
-            proc2 = subprocess.Popen([str(fake), "run", "-c", str(other)])
+            proc3 = subprocess.Popen([str(fake), "run", "-c", str(other)])
             try:
-                Path(self.cfg.riseup_pid_file).write_text(f"{proc2.pid}\n")
-                self.assertEqual(self.rs.pid(), 0)
+                self.assertTrue(wait_cmdline(proc3.pid, str(other)))
+                self.assertNotIn(proc3.pid, self.rs._orphan_pids())
             finally:
-                proc2.terminate()
-                proc2.wait(timeout=5)
+                proc3.terminate()
+                proc3.wait(timeout=5)
         finally:
+            proc2.terminate()
+            proc2.wait(timeout=5)
             proc.terminate()
             proc.wait(timeout=5)
 
-    def test_ensure_relay_trusts_the_exec_pid_that_owns_the_port(self):
-        """A post-exec sing-box PID, not the launcher name, owns the socket."""
+    def test_ensure_relay_trusts_the_supervised_singbox_child(self):
+        """The listener is owned by sing-box, a child of the pidfile helper."""
         generated = self.cfg.riseup_config + ".singbox.json"
         Path(generated).parent.mkdir(parents=True, exist_ok=True)
         Path(generated).write_text("{}\n")
+        Path(generated + ".ready").write_text("0 0\n")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        fake = bin_dir / "sing-box"
-        fake.write_text(
+        helper = bin_dir / "ouc-riseup-proxy"
+        helper.write_text(
             "#!/usr/bin/env python3\n"
-            "import socket, sys, time\n"
-            "sock = socket.socket()\n"
-            "sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
-            "sock.bind(('127.0.0.1', int(sys.argv[-1])))\n"
-            "sock.listen(4)\n"
+            "import signal, subprocess, sys, time\n"
+            "listen = sys.argv[sys.argv.index('--listen') + 1]\n"
+            "port = int(listen.rsplit(':', 1)[1])\n"
+            "code = ('import socket,time\\n'\n"
+            "        's=socket.socket()\\n'\n"
+            "        's.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\\n'\n"
+            "        's.bind((\"127.0.0.1\",%d))\\n'\n"
+            "        's.listen(4)\\n'\n"
+            "        'time.sleep(30)\\n') % port\n"
+            "child = subprocess.Popen([sys.executable, '-c', code])\n"
+            "def stop(*_):\n"
+            "    child.terminate(); child.wait(); sys.exit(0)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
             "time.sleep(30)\n")
-        fake.chmod(0o755)
-        proc = subprocess.Popen([str(fake), "run", "-c", generated,
-                                 str(self.cfg.riseup_socks_port)])
+        helper.chmod(0o755)
+        self.cfg.riseup_proxy_bin = str(helper)
+        proc = subprocess.Popen(
+            [str(helper), "--config", self.cfg.riseup_config,
+             "--listen", f"127.0.0.1:{self.cfg.riseup_socks_port}"])
         try:
             for _ in range(80):
                 if ouc.port_open("127.0.0.1", self.cfg.riseup_socks_port):
                     break
                 time.sleep(0.05)
             else:
-                self.fail("the fake sing-box did not listen")
+                self.fail("the fake sing-box child did not listen")
             Path(self.cfg.riseup_pid_file).write_text(f"{proc.pid}\n")
             ok, detail = self.rs.ensure_relay()
             self.assertTrue(ok, detail)
@@ -928,6 +968,71 @@ class RiseupProxyRotation(unittest.TestCase):
                              stopped.stdout + stopped.stderr)
             self.assertTrue(wait_gone(helper_pid))
             self.assertFalse((f.state / "riseup" / "openvpn.pid").exists())
+
+
+class RiseupSupervisorFallback(unittest.TestCase):
+    """A hard helper failure must escalate, not restart the same gateway."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="ouc-riseup-sup.")
+        self.root = Path(self.tmp.name)
+        self.cfg = cfg_namespace(self.root)
+        self.cfg.riseup_mode = "proxy"
+        self.cfg.riseup_proxy_bin = str(HELPER / "fake_riseup_proxy.py")
+        self.marker = Path(self.cfg.riseup_config + ".singbox.json.failed")
+        self.marker.parent.mkdir(parents=True, exist_ok=True)
+        self.sup = object.__new__(ouc.Supervisor)
+        self.sup.cfg = self.cfg
+        self.sup.log = ouc.Log(str(self.root / "supervisor.log"))
+        self.sup.state = mock.Mock()
+        self.sup.state.load.return_value = {"riseup_gateway": "vpn01.riseup.test"}
+        self.sup.fw = mock.Mock()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_fresh_helper_failure_escalates_to_psiphon(self):
+        self.marker.write_text(f"{int(time.time())} OpenVPN tunnel failed 3 "
+                               "consecutive SOCKS5 probes")
+        with mock.patch.object(ouc.Riseup, "connected", return_value=False), \
+             mock.patch.object(ouc.Psiphon, "available",
+                               return_value=(True, "ok")), \
+             mock.patch.object(ouc, "rotate",
+                               return_value={"ok": True}) as rotate_mock:
+            self.sup.ensure_riseup()
+        rotate_mock.assert_called_once()
+        self.assertEqual(rotate_mock.call_args.kwargs.get("backend"),
+                         ouc.BACKEND_PSIPHON)
+        self.assertFalse(self.marker.exists(), "marker must be consumed once")
+        self.assertIn("supervisor gave up",
+                      (self.root / "supervisor.log").read_text())
+
+    def test_no_psiphon_falls_back_to_the_configured_ladder(self):
+        self.marker.write_text(f"{int(time.time())} helper exited non-zero")
+        with mock.patch.object(ouc.Riseup, "connected", return_value=False), \
+             mock.patch.object(ouc.Psiphon, "available",
+                               return_value=(False, "not installed")), \
+             mock.patch.object(ouc, "rotate",
+                               return_value={"ok": True}) as rotate_mock:
+            self.sup.ensure_riseup()
+        rotate_mock.assert_called_once()
+        self.assertIn(rotate_mock.call_args.kwargs.get("backend"), (None, ""))
+
+    def test_a_stale_failure_marker_is_ignored(self):
+        self.marker.write_text("old failure")
+        old = time.time() - 3600
+        os.utime(self.marker, (old, old))
+        self.assertEqual(ouc.Riseup(self.cfg).consume_failure(), "")
+        self.assertFalse(self.marker.exists())
+
+    def test_a_connected_helper_discards_a_leftover_marker(self):
+        self.marker.write_text(f"{int(time.time())} old failure")
+        with mock.patch.object(ouc.Riseup, "connected", return_value=True), \
+             mock.patch.object(ouc, "rotate",
+                               return_value={"ok": True}) as rotate_mock:
+            self.sup.ensure_riseup()
+        rotate_mock.assert_not_called()
+        self.assertFalse(self.marker.exists())
 
 
 if __name__ == "__main__":
